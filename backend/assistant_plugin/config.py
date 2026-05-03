@@ -1,0 +1,71 @@
+import json
+from pathlib import Path
+from typing import Any
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Search both the package dir and its parent so the .env can live in either location
+_ENV_FILE = Path(__file__).parent / ".env"          # e.g. plugins/assistant_plugin/.env
+_ENV_FILE_PARENT = Path(__file__).parent.parent / ".env"  # e.g. plugins/.env or backend/.env
+
+
+class AssistantSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(str(_ENV_FILE), str(_ENV_FILE_PARENT)),
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    # LLM provider (OpenAI-compatible)
+    llm_api_key: SecretStr = Field(default=SecretStr(""), validation_alias="LLM_API_KEY")
+    llm_base_url: str = Field(default="https://openrouter.ai/api/v1", validation_alias="LLM_BASE_URL")
+    llm_default_model: str = Field(default="meta-llama/llama-3.1-8b-instruct:free", validation_alias="LLM_DEFAULT_MODEL")
+    llm_extra_headers: str = Field(default="{}", validation_alias="LLM_EXTRA_HEADERS")
+    max_context_tokens: int = Field(default=80000, validation_alias="ASSISTANT_MAX_CONTEXT_TOKENS")
+
+    @field_validator("llm_extra_headers", mode="before")
+    @classmethod
+    def _coerce_headers(cls, v: Any) -> str:
+        if isinstance(v, dict):
+            return json.dumps(v)
+        return str(v)
+
+    # Airflow adapter
+    airflow_adapter: str = Field(default="mock", validation_alias="AIRFLOW_ADAPTER")
+    airflow_base_url: str = Field(default="http://localhost:8080", validation_alias="AIRFLOW_BASE_URL")
+    airflow_api_token: SecretStr = Field(default=SecretStr(""), validation_alias="AIRFLOW_API_TOKEN")
+
+    # Storage
+    session_store_backend: str = Field(default="memory", validation_alias="SESSION_STORE_BACKEND")
+    audit_store_backend: str = Field(default="sqlite", validation_alias="AUDIT_STORE_BACKEND")
+    audit_db_path: str = Field(default="./assistant_audit.db", validation_alias="AUDIT_DB_PATH")
+    redis_url: str = Field(default="redis://localhost:6379/0", validation_alias="REDIS_URL")
+
+    # Security
+    enable_actions: bool = Field(default=True, validation_alias="ASSISTANT_ENABLE_ACTIONS")
+    action_token_ttl_seconds: int = Field(default=300, validation_alias="ASSISTANT_ACTION_TOKEN_TTL_SECONDS")
+
+    # Conversation
+    session_max_exchanges: int = Field(default=20, validation_alias="ASSISTANT_SESSION_MAX_EXCHANGES")
+    session_ttl_seconds: int = Field(default=7200, validation_alias="ASSISTANT_SESSION_TTL_SECONDS")
+
+    # Ollama (local LLM server)
+    ollama_enabled: bool = Field(default=False, validation_alias="OLLAMA_ENABLED")
+    ollama_base_url: str = Field(default="http://localhost:11434", validation_alias="OLLAMA_BASE_URL")
+    ollama_default_model: str = Field(default="", validation_alias="OLLAMA_DEFAULT_MODEL")
+    ollama_max_tokens: int = Field(default=1024, validation_alias="OLLAMA_MAX_TOKENS")
+
+    # Dev
+    dev_mode: bool = Field(default=False, validation_alias="ASSISTANT_DEV_MODE")
+    log_level: str = Field(default="INFO", validation_alias="ASSISTANT_LOG_LEVEL")
+
+
+_settings: AssistantSettings | None = None
+
+
+def get_settings() -> AssistantSettings:
+    global _settings
+    if _settings is None:
+        _settings = AssistantSettings()
+    return _settings

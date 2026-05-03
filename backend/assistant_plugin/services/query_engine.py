@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+import logging
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+log = logging.getLogger("assistant.query_engine")
+
+# Semantic hints overlaid on introspected columns so the LLM understands them.
+_COLUMN_HINTS: dict[str, dict[str, str]] = {
+    "dag_run": {
+        "dag_id": "DAG identifier",
+        "run_id": "unique run identifier",
+        "state": "queued | running | success | failed",
+        "start_date": "when the run started (UTC)",
+        "end_date": "when the run finished (UTC), NULL if still running",
+        "logical_date": "scheduled execution date",
+        "queued_at": "when the run was queued",
+        "run_type": "scheduled | manual | backfill | asset_triggered",
+        "triggered_by": "what triggered this run",
+        "run_after": "earliest time the run could start",
+    },
+    "task_instance": {
+        "state": "queued | running | success | failed | upstream_failed | skipped",
+        "duration": "execution duration in seconds (prefer this over computing from start/end)",
+        "try_number": "retry attempt number (starts at 1)",
+        "map_index": "-1 for non-mapped tasks",
+        "operator": "operator class name",
+        "queued_dttm": "when task entered the queue",
+        "scheduled_dttm": "when task was scheduled",
+    },
+    "dag": {
+        "is_paused": "1=paused, 0=active",
+        "is_stale": "1=no longer present in DAG files",
+        "owners": "comma-separated owner names",
+        "timetable_summary": "schedule expression e.g. @daily, 0 * * * * — use this for 'schedule interval' questions, NOT schedule_interval",
+        "timetable_description": "human-readable schedule e.g. 'At midnight'",
+        "next_dagrun": "next scheduled run time (UTC)",
+        "has_import_errors": "1 if the DAG file has parse errors",
+    },
+}
+
+_COLUMN_HINTS.update({
+    "dag_tag": {
+        "name": "tag name (e.g. 'production', 'etl', 'team-data')",
+        "dag_id": "DAG this tag belongs to",
+    },
+    "slot_pool": {
+        "pool": "pool name",
+        "slots": "total slot capacity",
+        "description": "pool description",
+        "include_deferred": "whether deferred tasks count against this pool",
+    },
+    "import_error": {
+        "filename": "DAG file path that failed to parse",
+        "stacktrace": "full Python traceback from the parse error",
+        "timestamp": "when the error was recorded",
+        "bundle_name": "DAG bundle containing the file",
+    },
+    "connection": {
+        "conn_id": "connection identifier used in operators",
+        "conn_type": "connection type e.g. postgres, s3, http, ssh",
+        "host": "hostname or endpoint",
+        "schema": "database/schema name",
+        "port": "port number",
+        "description": "human-readable description",
+    },
+})
+
+_TABLES = ["dag_run", "task_instance", "dag", "dag_tag", "slot_pool", "import_error", "connection"]
+
+
+def _build_schema() -> str:
+    """Introspect live Airflow DB and build schema string for the LLM prompt."""
+    try:
+        from airflow.utils.session import create_session
+        import sqlalchemy
+
+        lines: list[str] = []
+        with create_session() as session:
+            inspector = sqlalchemy.inspect(session.bind)
+            for table in _TABLES:
+                try:
+                    columns = inspector.get_columns(table)
+                except Exception:
+                    log.warning("[query_engine] could not introspect table %s", table)
+                    continue
+                lines.append(f"TABLE: {table}")
+                hints = _COLUMN_HINTS.get(table, {})
+                for col in columns:
+                    name = col["name"]
+                    typ = str(col["type"]).split("(")[0]  # e.g. VARCHAR not VARCHAR(250)
+                    hint = hints.get(name, "")
+                    comment = f"  -- {hint}" if hint else ""
+                    lines.append(f"  {name:<30} {typ}{comment}")
+                lines.append("")
+        schema = "\n".join(lines).strip()
+        log.info("[query_engine] schema introspected: %d tables", len(_TABLES))
+        return schema
+    except Exception as exc:
+        log.error("[query_engine] schema introspection failed, using fallback: %s", exc)
+        return _FALLBACK_SCHEMA
+
+
+_FALLBACK_SCHEMA = """
+TABLE: dag_run
+  dag_id       TEXT     -- DAG identifier
+  run_id       TEXT     -- unique run identifier
+  state        TEXT     -- queued | running | success | failed
+  start_date   DATETIME -- when the run started (UTC)
+  end_date     DATETIME -- when the run finished (UTC), NULL if still running
+  logical_date DATETIME -- scheduled execution date
+  run_type     TEXT     -- scheduled | manual | backfill | asset_triggered
+
+TABLE: task_instance
+  dag_id       TEXT
+  run_id       TEXT
+  task_id      TEXT
+  state        TEXT    -- queued | running | success | failed | upstream_failed | skipped
+  start_date   DATETIME
+  end_date     DATETIME
+  duration     FLOAT   -- execution duration in seconds
+  try_number   INTEGER -- retry attempt (starts at 1)
+
+TABLE: dag
+  dag_id               TEXT
+  is_paused            BOOLEAN  -- 1=paused, 0=active
+  owners               TEXT     -- comma-separated owner names
+  timetable_summary    TEXT     -- schedule expression (use for "schedule interval" questions)
+  timetable_description TEXT    -- human-readable schedule
+  next_dagrun          DATETIME -- next scheduled run time (UTC)
+  has_import_errors    BOOLEAN
+""".strip()
+
+AIRFLOW_SCHEMA = _build_schema()
+
+_SQL_SYSTEM = """
+You are a SQL generator for an Airflow metadata SQLite database.
+
+{schema}
+
+Current UTC time: {now}
+
+{history_block}
+Rules:
+- Generate a single SELECT query only. Never INSERT, UPDATE, DELETE, DROP.
+- Use standard SQLite syntax (strftime for date math, julianday for durations).
+- For "today" use: date('now') e.g. start_date >= date('now')
+- For "this week" use: start_date >= date('now', '-7 days')
+- For "this month" use: start_date >= date('now', '-30 days')
+- Duration in seconds: (julianday(end_date) - julianday(start_date)) * 86400
+- Always add LIMIT (default 50) unless counting.
+- If the question refers to a specific dag_id mentioned in conversation history, use it directly in the WHERE clause.
+- Always generate a SQL query. Never return NOT_A_QUERY or any explanation.
+- Return ONLY the SQL query. No explanation, no markdown, no code fences.
+""".strip()
+
+_FORMAT_SYSTEM = """
+You are an Airflow assistant. Summarize database results in plain English.
+Respond with JSON:
+{
+  "summary": "<one sentence headline with the key number/finding>",
+  "answer": "<detailed answer referencing specific DAGs, counts, or values from the data>",
+  "follow_up_questions": ["<relevant follow-up 1>", "<relevant follow-up 2>"]
+}
+""".strip()
+
+
+_NEEDS_SQL_SYSTEM = """
+You decide whether an Airflow assistant question requires a database query.
+
+Answer YES if the question asks for any data from Airflow: counts, states, runs, tasks, durations, owners, schedules, failures, comparisons, or any metric.
+Answer NO if the question is purely conversational: asking for a URL, an explanation of a concept, a definition, or something not in the database.
+
+Reply with exactly one word: YES or NO.
+""".strip()
+
+
+def build_needs_sql_prompt(message: str, history: list[dict] | None = None) -> tuple[str, str]:
+    history_block = ""
+    if history:
+        recent = history[-4:]
+        lines = "\n".join(
+            f"  {'User' if i % 2 == 0 else 'Assistant'}: {h.get('user', h.get('assistant', ''))}"
+            for i, h in enumerate(recent)
+        )
+        history_block = f"Recent conversation:\n{lines}\n\n"
+    return _NEEDS_SQL_SYSTEM, f"{history_block}Question: {message}"
+
+
+def build_sql_prompt(message: str, history: list[dict] | None = None) -> tuple[str, str]:
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    history_block = ""
+    if history:
+        recent = history[-4:]  # last 2 exchanges
+        lines = "\n".join(
+            f"  {'User' if i % 2 == 0 else 'Assistant'}: {h.get('user', h.get('assistant', ''))}"
+            for i, h in enumerate(recent)
+        )
+        history_block = f"Recent conversation:\n{lines}\n"
+    system = _SQL_SYSTEM.format(schema=AIRFLOW_SCHEMA, now=now, history_block=history_block)
+    return system, message
+
+
+def extract_sql(llm_response: str) -> str | None:
+    """Returns the SQL query, or None if the response is not a valid SELECT."""
+    # Strip markdown code fences if present
+    cleaned = re.sub(r"```(?:sql)?", "", llm_response, flags=re.IGNORECASE).replace("```", "").strip()
+    sql = cleaned.split(";")[0].strip()
+    if not sql.upper().startswith("SELECT"):
+        return None
+    return sql
+
+
+def execute_sql(sql: str) -> list[dict]:
+    from airflow.utils.session import create_session
+    with create_session() as session:
+        result = session.execute(__import__("sqlalchemy").text(sql))
+        columns = list(result.keys())
+        return [dict(zip(columns, row)) for row in result.fetchall()]
+
+
+def build_format_prompt(message: str, sql: str, rows: list[dict]) -> tuple[str, str]:
+    import json
+    user = f"User question: {message}\n\nSQL executed:\n{sql}\n\nResults ({len(rows)} rows):\n{json.dumps(rows[:100], default=str)}"
+    return _FORMAT_SYSTEM, user

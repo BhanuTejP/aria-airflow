@@ -1,0 +1,53 @@
+{
+  "runs": {
+    "etl_daily": [
+      {
+        "dag_id": "etl_daily",
+        "run_id": "scheduled__2026-05-07T00:00:00+00:00",
+        "state": "failed",
+        "start_date": "2026-05-07T00:01:00+00:00",
+        "end_date": "2026-05-07T00:15:33+00:00",
+        "logical_date": "2026-05-07T00:00:00+00:00"
+      },
+      {
+        "dag_id": "etl_daily",
+        "run_id": "scheduled__2026-05-06T00:00:00+00:00",
+        "state": "success",
+        "start_date": "2026-05-06T00:01:00+00:00",
+        "end_date": "2026-05-06T00:12:44+00:00",
+        "logical_date": "2026-05-06T00:00:00+00:00"
+      }
+    ]
+  },
+  "task_instances": {
+    "scheduled__2026-05-07T00:00:00+00:00": [
+      {
+        "dag_id": "etl_daily",
+        "run_id": "scheduled__2026-05-07T00:00:00+00:00",
+        "task_id": "extract_sales_data",
+        "try_number": 2,
+        "state": "failed",
+        "start_date": "2026-05-07T00:01:05+00:00",
+        "end_date": "2026-05-07T00:05:12+00:00"
+      },
+      {
+        "dag_id": "etl_daily",
+        "run_id": "scheduled__2026-05-07T00:00:00+00:00",
+        "task_id": "transform_data",
+        "try_number": 1,
+        "state": "upstream_failed",
+        "start_date": null,
+        "end_date": null
+      },
+      {
+        "dag_id": "etl_daily",
+        "run_id": "scheduled__2026-05-07T00:00:00+00:00",
+        "task_id": "load_warehouse",
+        "try_number": 1,
+        "state": "upstream_failed",
+        "start_date": null,
+        "end_date": null
+      }
+    ]
+  }
+}

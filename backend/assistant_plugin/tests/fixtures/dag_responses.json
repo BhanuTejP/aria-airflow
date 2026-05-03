@@ -1,0 +1,31 @@
+{
+  "dags": [
+    {
+      "dag_id": "etl_daily",
+      "description": "Daily ETL pipeline loading sales data into the warehouse",
+      "owners": ["data-engineering"],
+      "tags": ["etl", "sales", "daily"],
+      "schedule": "@daily",
+      "is_paused": false,
+      "fileloc": "/dags/etl_daily.py"
+    },
+    {
+      "dag_id": "ml_training",
+      "description": "Weekly ML model retraining pipeline",
+      "owners": ["ml-team"],
+      "tags": ["ml", "training"],
+      "schedule": "@weekly",
+      "is_paused": false,
+      "fileloc": "/dags/ml_training.py"
+    },
+    {
+      "dag_id": "report_generator",
+      "description": "Monthly executive report generation",
+      "owners": ["analytics"],
+      "tags": ["reports"],
+      "schedule": "0 6 1 * *",
+      "is_paused": false,
+      "fileloc": "/dags/report_generator.py"
+    }
+  ]
+}

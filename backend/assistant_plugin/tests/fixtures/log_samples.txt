@@ -1,0 +1,24 @@
+=== CLEAN LOG ===
+[2026-05-07 00:01:05,123] {taskinstance.py:1234} INFO - Dependencies all met; queuing instance.
+[2026-05-07 00:01:06,001] {extract_sales_data.py:45} INFO - Connecting to sales database
+[2026-05-07 00:01:07,500] {extract_sales_data.py:52} ERROR - Failed to connect to database
+Traceback (most recent call last):
+  File "/opt/airflow/dags/etl_daily.py", line 52, in execute
+    conn = psycopg2.connect(host="db.internal", port=5432, dbname="sales")
+  File "/usr/local/lib/python3.11/site-packages/psycopg2/__init__.py", line 122, in connect
+    conn = _connect(dsn, connection_factory=connection_factory, **kwasync)
+psycopg2.OperationalError: could not connect to server: Connection refused
+	Is the server running on host "db.internal" and accepting TCP/IP connections on port 5432?
+[2026-05-07 00:01:07,510] {taskinstance.py:1892} ERROR - Task failed with exception
+
+=== LOG WITH SECRETS ===
+[2026-05-07 00:01:05,123] INFO - Connecting with password=super_secret_password123
+[2026-05-07 00:01:05,200] INFO - Using API key: AKIAIOSFODNN7EXAMPLE
+[2026-05-07 00:01:05,300] INFO - Token: Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.fake
+[2026-05-07 00:01:05,400] INFO - Connection string: postgresql://user:my_password@host:5432/db
+[2026-05-07 00:01:05,500] ERROR - Authentication failed
+
+=== TIMEOUT LOG ===
+[2026-05-07 01:00:00,000] INFO - Starting long-running query
+[2026-05-07 02:00:00,000] ERROR - Task timeout: Task exceeded time_limit of 3600 seconds
+[2026-05-07 02:00:00,001] ERROR - Received signal 15 (SIGTERM)

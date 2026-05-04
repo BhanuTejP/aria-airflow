@@ -1,0 +1,65 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aria-airflow"
+version = "0.1.0"
+description = "ARIA — AI Copilot for Apache Airflow. Natural language chat, log analysis, and pipeline intelligence embedded in the Airflow UI."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+keywords = ["airflow", "ai", "llm", "copilot", "data-engineering", "mlops"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3.11",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "apache-airflow>=3.0.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.3.0",
+    "openai>=1.50.0",
+    "httpx>=0.27.0",
+    "aiosqlite>=0.20.0",
+    "redis[asyncio]>=5.0.0",
+]
+
+[project.optional-dependencies]
+claude = ["anthropic>=0.36.0"]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "pytest-mock>=3.14.0",
+    "ruff>=0.4.0",
+    "mypy>=1.10.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/BhanuTejP/aria-airflow"
+Repository = "https://github.com/BhanuTejP/aria-airflow"
+Issues = "https://github.com/BhanuTejP/aria-airflow/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend/assistant_plugin"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["backend/assistant_plugin/tests"]
+pythonpath = ["backend"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = false
+ignore_missing_imports = true

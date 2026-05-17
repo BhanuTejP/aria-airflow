@@ -7,7 +7,6 @@
 
 Ask questions about your pipelines in plain English. Get instant answers from your live Airflow data.
 
-[![CI](https://github.com/BhanuTejP/aria-airflow/actions/workflows/ci.yml/badge.svg)](https://github.com/BhanuTejP/aria-airflow/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Airflow 3.x](https://img.shields.io/badge/airflow-3.x-017CEE.svg)](https://airflow.apache.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)

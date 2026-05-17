@@ -136,7 +136,7 @@ ARIA works with any OpenAI-compatible API. Change two env vars to switch provide
 | Provider | `LLM_BASE_URL` | Key source |
 |---|---|---|
 | OpenRouter (default) | `https://openrouter.ai/api/v1` | [openrouter.ai/keys](https://openrouter.ai/keys) — free tier available |
-| Ollama (local) | Set `OLLAMA_ENABLED=true` | No key needed — see [OLLAMA_GUIDE.md](OLLAMA_GUIDE.md) |
+| Ollama (local) | Set `OLLAMA_ENABLED=true` | No key needed — set `OLLAMA_BASE_URL=http://localhost:11434` |
 | Groq | `https://api.groq.com/openai/v1` | [console.groq.com](https://console.groq.com) |
 | Together AI | `https://api.together.xyz/v1` | [api.together.ai](https://api.together.ai) |
 | OpenAI | `https://api.openai.com/v1` | [platform.openai.com](https://platform.openai.com) |

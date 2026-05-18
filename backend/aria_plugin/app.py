@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from aria_plugin.config import AssistantSettings, get_settings
 from aria_plugin.context import build_app_context
+from aria_plugin.security.auth_middleware import AriaAuthMiddleware
 
 
 def _configure_logging(settings: AssistantSettings) -> None:
@@ -87,6 +88,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(AriaAuthMiddleware)
 
     from aria_plugin.api.v1 import router as v1_router
 

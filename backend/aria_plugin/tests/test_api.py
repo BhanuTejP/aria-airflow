@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from aria_plugin.api.dependencies import get_app_context, get_user_id, get_user_token
+from aria_plugin.api.dependencies import get_app_context, get_user_id
 from aria_plugin.config import AssistantSettings
 from aria_plugin.models.dag_models import DagRunStats
 
@@ -29,7 +29,6 @@ def _make_app(fake_ctx):
     app = FastAPI()
     app.include_router(v1_router)
     app.dependency_overrides[get_app_context] = lambda: fake_ctx
-    app.dependency_overrides[get_user_token] = lambda: "test-token"
     app.dependency_overrides[get_user_id] = lambda: "test-user"
     return app
 

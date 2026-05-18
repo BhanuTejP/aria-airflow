@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
-from aria_plugin.api.dependencies import AppContextDep, UserIdDep, UserTokenDep
+from aria_plugin.api.dependencies import AppContextDep, UserIdDep
 from aria_plugin.models.requests import ChatRequest
 from aria_plugin.orchestration.workflow_dispatcher import WorkflowDispatcher
+from aria_plugin.security.auth_middleware import _extract_token
 
 log = logging.getLogger("assistant.api")
 router = APIRouter()
@@ -16,16 +17,16 @@ router = APIRouter()
 @router.post("")
 async def chat(
     request: ChatRequest,
+    http_request: Request,
     ctx: AppContextDep,
     user_id: UserIdDep,
-    user_token: UserTokenDep,
 ) -> dict:
     is_new_session = not ctx.session_store.get_history(request.session_id)
     if is_new_session:
         log.info("[chat] ── NEW SESSION ── user=%s session=%s", user_id, request.session_id)
     log.info("[chat] user=%s session=%s message=%r model=%s",
              user_id, request.session_id, request.message, request.model)
-    perms = await ctx.airflow_adapter.get_user_permissions(user_token)
+    perms = await ctx.airflow_adapter.get_user_permissions(_extract_token(http_request))
     dispatcher = WorkflowDispatcher(ctx=ctx)
     response = await dispatcher.dispatch(request, user_id=user_id, user_permissions=perms)
     log.info("[chat] session=%s response_type=%s confidence=%s answer=%r",

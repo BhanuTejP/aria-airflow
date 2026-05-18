@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
-from aria_plugin.api.dependencies import AppContextDep, UserIdDep, UserTokenDep
+from aria_plugin.api.dependencies import AppContextDep, UserIdDep
 from aria_plugin.models.audit import AuditRecord
 from aria_plugin.models.requests import ActionConfirmRequest, ActionDryRunRequest
+from aria_plugin.security.auth_middleware import _extract_token
 
 router = APIRouter()
 
@@ -12,12 +13,12 @@ router = APIRouter()
 @router.post("/dry-run")
 async def dry_run(
     request: ActionDryRunRequest,
+    http_request: Request,
     ctx: AppContextDep,
-    user_token: UserTokenDep,
 ) -> dict:
     if not ctx.settings.enable_actions:
         raise HTTPException(status_code=403, detail="Actions are disabled in this environment.")
-    perms = await ctx.airflow_adapter.get_user_permissions(user_token)
+    perms = await ctx.airflow_adapter.get_user_permissions(_extract_token(http_request))
     if not ctx.rbac.can_perform_action(request.action_type, perms):
         required = ctx.rbac.get_required_permission(request.action_type)
         raise HTTPException(status_code=403, detail=f"Missing permission: {required}")
@@ -47,9 +48,9 @@ async def dry_run(
 @router.post("/confirm")
 async def confirm_action(
     request: ActionConfirmRequest,
+    http_request: Request,
     ctx: AppContextDep,
     user_id: UserIdDep,
-    user_token: UserTokenDep,
 ) -> dict:
     if not ctx.settings.enable_actions:
         raise HTTPException(status_code=403, detail="Actions are disabled.")
@@ -62,7 +63,7 @@ async def confirm_action(
     dag_id = payload["dag_id"]
     run_id = payload["run_id"]
     task_ids = payload["task_ids"]
-    perms = await ctx.airflow_adapter.get_user_permissions(user_token)
+    perms = await ctx.airflow_adapter.get_user_permissions(_extract_token(http_request))
     if not ctx.rbac.can_perform_action(action_type, perms):
         raise HTTPException(status_code=403, detail="Permission denied.")
     if action_type == "retry_failed":

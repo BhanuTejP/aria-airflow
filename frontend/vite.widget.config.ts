@@ -13,7 +13,7 @@ export default defineConfig({
       fileName: () => 'widget.js',
       formats: ['iife'],
     },
-    outDir: '../backend/assistant_plugin/static',
+    outDir: '../backend/aria_plugin/static',
     emptyOutDir: false,
     rollupOptions: {
       output: {

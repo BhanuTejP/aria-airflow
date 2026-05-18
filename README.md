@@ -102,7 +102,7 @@ AIRFLOW_ADAPTER=mock
 ### 3. Run the backend (standalone dev mode)
 
 ```bash
-uvicorn assistant_plugin.app:create_app --factory --port 8081 --reload
+uvicorn aria_plugin.app:create_app --factory --port 8081 --reload
 ```
 
 API health check: `http://localhost:8081/v1/health`

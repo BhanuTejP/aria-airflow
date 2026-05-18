@@ -45,11 +45,11 @@ Repository = "https://github.com/BhanuTejP/aria-airflow"
 Issues = "https://github.com/BhanuTejP/aria-airflow/issues"
 
 [tool.hatch.build.targets.wheel]
-packages = ["backend/assistant_plugin"]
+packages = ["backend/aria_plugin"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["backend/assistant_plugin/tests"]
+testpaths = ["backend/aria_plugin/tests"]
 pythonpath = ["backend"]
 
 [tool.ruff]

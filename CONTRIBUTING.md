@@ -20,7 +20,7 @@ cd aria-airflow
 cp .env.example .env
 # Edit .env — set AIRFLOW_ADAPTER=mock for local dev without Airflow
 pip install -e ".[dev]"
-uvicorn assistant_plugin.app:create_app --factory --port 8081 --reload
+uvicorn aria_plugin.app:create_app --factory --port 8081 --reload
 
 # Frontend (separate terminal)
 cd frontend
@@ -67,7 +67,7 @@ Open an issue using the **Feature Request** template. Check existing issues firs
 ## Project Structure
 
 ```
-backend/assistant_plugin/
+backend/aria_plugin/
 ├── adapters/        # Airflow data source abstraction (mock, ORM, REST)
 ├── api/v1/          # FastAPI route handlers
 ├── orchestration/   # Intent router + 7 workflow implementations

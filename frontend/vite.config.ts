@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [react()],
   base: '/assistant/ui/',
   build: {
-    outDir: '../backend/assistant_plugin/static',
+    outDir: '../backend/aria_plugin/static',
     emptyOutDir: true,
   },
   server: {

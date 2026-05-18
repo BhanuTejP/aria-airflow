@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import logging
+import time
+
+from aria_plugin.context import AppContext
+
+log = logging.getLogger("assistant.dispatcher")
+from aria_plugin.models.audit import AuditRecord
+from aria_plugin.models.requests import ChatRequest
+from aria_plugin.models.responses import BaseAssistantResponse, DebugMetadata
+from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
+from aria_plugin.orchestration.context_resolver import ContextResolver
+from aria_plugin.orchestration.intent_router import IntentRouter
+from aria_plugin.orchestration.output_validator import StructuredOutputValidator
+from aria_plugin.orchestration.prompt_assembler import PromptAssembler
+from aria_plugin.orchestration.workflows.analytics import AnalyticsWorkflow
+from aria_plugin.orchestration.workflows.fact_lookup import FactLookupWorkflow
+from aria_plugin.orchestration.workflows.knowledge_qa import KnowledgeQAWorkflow
+from aria_plugin.orchestration.workflows.log_analysis import LogAnalysisWorkflow
+from aria_plugin.orchestration.workflows.recommendation import RecommendationWorkflow
+from aria_plugin.orchestration.workflows.run_investigation import RunInvestigationWorkflow
+from aria_plugin.orchestration.workflows.nl_query import NLQueryWorkflow
+from aria_plugin.orchestration.workflows.safe_action import SafeActionWorkflow
+
+
+class WorkflowDispatcher:
+    def __init__(self, ctx: AppContext) -> None:
+        self._ctx = ctx
+        self._intent_router = IntentRouter(settings=ctx.settings, llm_service=ctx.llm_service)
+        self._context_resolver = ContextResolver()
+        self._prompt_assembler = PromptAssembler(settings=ctx.settings)
+        self._output_validator = StructuredOutputValidator(llm_service=ctx.llm_service)
+        self._confidence_scorer = ConfidenceScorer()
+
+    async def dispatch(
+        self,
+        request: ChatRequest,
+        user_id: str = "unknown",
+        user_permissions: list[str] | None = None,
+    ) -> BaseAssistantResponse:
+        start = time.monotonic()
+        page_context = request.page_context
+        history = self._ctx.session_store.get_history(request.session_id)
+
+        intent = await self._intent_router.classify(
+            request.message,
+            page_context.model_dump() if page_context else {},
+        )
+        log.info("[dispatcher] intent=%s session=%s", intent, request.session_id)
+
+        response = await self._run_workflow(intent, request, history, user_permissions or [])
+
+        elapsed_ms = (time.monotonic() - start) * 1000
+        log.info("[dispatcher] done intent=%s latency=%.0fms response_type=%s",
+                 intent, elapsed_ms, response.response_type)
+
+        if self._ctx.settings.dev_mode:
+            response.debug_metadata = DebugMetadata(
+                intent=intent,
+                latency_ms=elapsed_ms,
+            )
+
+        self._ctx.session_store.append_exchange(
+            request.session_id,
+            {"user": request.message, "assistant": response.summary},
+        )
+
+        record = AuditRecord(
+            session_id=request.session_id,
+            user_id=user_id,
+            page_type=page_context.page_type if page_context else "nav",
+            dag_id=page_context.dag_id if page_context else None,
+            dag_run_id=page_context.dag_run_id if page_context else None,
+            task_id=page_context.task_id if page_context else None,
+            intent=intent,
+            confidence=str(response.confidence),
+            latency_ms=elapsed_ms,
+        )
+        await self._ctx.audit_service.log_request(record)
+
+        return response
+
+    async def _run_workflow(
+        self,
+        intent: str,
+        request: ChatRequest,
+        history: list[dict],
+        user_permissions: list[str],
+    ) -> BaseAssistantResponse:
+        ctx = self._ctx
+        pc = request.page_context
+        msg = request.message
+        sid = request.session_id
+        hist = history
+        effective_model = request.model or ctx.llm_service._effective_default_model()
+        wf_args = dict(
+            llm_service=ctx.llm_service,
+            prompt_assembler=self._prompt_assembler,
+            output_validator=self._output_validator,
+            confidence_scorer=self._confidence_scorer,
+            model=effective_model,
+        )
+
+        if intent == "run_investigation":
+            wf = RunInvestigationWorkflow(
+                dag_run_service=ctx.dag_run_service,
+                task_service=ctx.task_service,
+                log_service=ctx.log_service,
+                **wf_args,
+            )
+            return await wf.execute(msg, pc, sid, hist)
+
+        if intent == "log_analysis":
+            wf = LogAnalysisWorkflow(log_service=ctx.log_service, **wf_args)
+            return await wf.execute(msg, pc, sid, hist)
+
+        if intent == "cross_run_analytics":
+            wf = AnalyticsWorkflow(analytics_service=ctx.analytics_service, **wf_args)
+            return await wf.execute(msg, pc, sid, hist)
+
+        if intent == "recommendation":
+            wf = RecommendationWorkflow(
+                dag_run_service=ctx.dag_run_service,
+                task_service=ctx.task_service,
+                **wf_args,
+            )
+            return await wf.execute(msg, pc, sid, hist)
+
+        if intent == "nl_query":
+            wf = NLQueryWorkflow(
+                airflow_adapter=ctx.airflow_adapter,
+                **wf_args,
+            )
+            return await wf.execute(msg, pc, sid, hist)
+
+        if intent == "knowledge_qa":
+            wf = KnowledgeQAWorkflow(knowledge_service=ctx.knowledge_service, **wf_args)
+            return await wf.execute(msg, pc, sid, hist)
+
+        if intent == "safe_action":
+            wf = SafeActionWorkflow(
+                action_service=ctx.action_service,
+                task_service=ctx.task_service,
+                rbac=ctx.rbac,
+                session_store=ctx.session_store,
+                token_ttl_seconds=ctx.settings.action_token_ttl_seconds,
+                **wf_args,
+            )
+            return await wf.execute(msg, pc, sid, hist, user_permissions=user_permissions)
+
+        wf = FactLookupWorkflow(
+            dag_service=ctx.dag_service,
+            dag_run_service=ctx.dag_run_service,
+            **wf_args,
+        )
+        return await wf.execute(msg, pc, sid, hist)

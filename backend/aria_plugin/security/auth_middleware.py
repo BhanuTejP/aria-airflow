@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse, RedirectResponse
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette import status
+from starlette.exceptions import HTTPException
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 
 from airflow.api_fastapi.core_api.security import resolve_user_from_token
@@ -14,7 +15,7 @@ _UI_PREFIX = "/assistant/ui"
 
 
 class AriaAuthMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint):
         if request.url.path in _BYPASS_PATHS:
             return await call_next(request)
 
@@ -29,6 +30,8 @@ class AriaAuthMiddleware(BaseHTTPMiddleware):
                 status_code=exc.status_code,
                 content={"detail": exc.detail},
             )
+        except Exception:
+            return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
         return await call_next(request)
 

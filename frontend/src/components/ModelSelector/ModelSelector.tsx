@@ -7,9 +7,10 @@ interface ModelSelectorProps {
   defaultModel: string;
   loading: boolean;
   onChange: (model: string) => void;
+  dropUp?: boolean;
 }
 
-export function ModelSelector({ models, defaultModel, loading, onChange }: ModelSelectorProps) {
+export function ModelSelector({ models, defaultModel, loading, onChange, dropUp = false }: ModelSelectorProps) {
   // What's committed/selected — shown in the field when closed
   const [selectedLabel, setSelectedLabel] = useState('');
   const [selectedId, setSelectedId] = useState('');
@@ -133,7 +134,7 @@ export function ModelSelector({ models, defaultModel, loading, onChange }: Model
   }
 
   return (
-    <div className="ms-combobox" ref={containerRef}>
+    <div className={`ms-combobox${dropUp ? ' ms-combobox--drop-up' : ''}`} ref={containerRef}>
       <div className="ms-combobox__field" onClick={() => inputRef.current?.focus()}>
         <input
           ref={inputRef}

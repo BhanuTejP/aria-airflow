@@ -24,6 +24,15 @@
 .assistant-panel__title {
   white-space: nowrap;
   font-weight: 600;
+  margin-right: 4px;
+}
+
+.assistant-panel__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 .assistant-panel--fullscreen {
   left: 0;

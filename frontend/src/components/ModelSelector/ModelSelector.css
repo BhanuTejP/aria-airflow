@@ -85,6 +85,16 @@
   overflow-y: auto;
 }
 
+/* ── Drop-up variant (used inside InputBar) ───────────────────────── */
+.ms-combobox--drop-up {
+  max-width: 190px;
+}
+
+.ms-combobox--drop-up .ms-combobox__dropdown {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
 /* ── Options ──────────────────────────────────────────────────────── */
 .ms-combobox__option {
   display: flex;

@@ -8,7 +8,6 @@ import { QuickActionsBar } from '../QuickActionsBar/QuickActionsBar';
 import { ConversationHistory } from '../ConversationHistory/ConversationHistory';
 import { InputBar } from '../InputBar/InputBar';
 import { ConnectionStatus } from '../ConnectionStatus/ConnectionStatus';
-import { ModelSelector } from '../ModelSelector/ModelSelector';
 import './AssistantPanel.css';
 
 interface AssistantPanelProps {
@@ -53,37 +52,33 @@ export function AssistantPanel({ initialOpen = true }: AssistantPanelProps) {
         >
           <div className="assistant-panel__header">
             <span className="assistant-panel__title">ARIA</span>
-            <ModelSelector
-              models={models}
-              defaultModel={defaultModel}
-              loading={modelsLoading}
-              onChange={setSelectedModel}
-            />
             <ConnectionStatus />
-            <button
-              onClick={() => setFullscreen((f) => !f)}
-              className="assistant-panel__fullscreen"
-              title={fullscreen ? 'Exit full screen' : 'Full screen'}
-            >
-              {fullscreen ? '⤡' : '⤢'}
-            </button>
-            <button
-              onClick={toggleTheme}
-              className="assistant-panel__theme"
-              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-            >
-              {theme === 'dark' ? '☀' : '☽'}
-            </button>
-            <button onClick={reset} className="assistant-panel__reset" title="Reset conversation">
-              ↺
-            </button>
-            <button
-              onClick={() => setOpen(false)}
-              className="assistant-panel__close"
-              aria-label="Close"
-            >
-              ×
-            </button>
+            <div className="assistant-panel__actions">
+              <button
+                onClick={() => setFullscreen((f) => !f)}
+                className="assistant-panel__fullscreen"
+                title={fullscreen ? 'Exit full screen' : 'Full screen'}
+              >
+                {fullscreen ? '⤡' : '⤢'}
+              </button>
+              <button
+                onClick={toggleTheme}
+                className="assistant-panel__theme"
+                title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+              >
+                {theme === 'dark' ? '☀' : '☽'}
+              </button>
+              <button onClick={reset} className="assistant-panel__reset" title="Reset conversation">
+                ↺
+              </button>
+              <button
+                onClick={() => setOpen(false)}
+                className="assistant-panel__close"
+                aria-label="Close"
+              >
+                ×
+              </button>
+            </div>
           </div>
           <div className="assistant-panel__body">
             <ContextHeader context={pageContext} />
@@ -95,7 +90,15 @@ export function AssistantPanel({ initialOpen = true }: AssistantPanelProps) {
               onFollowUp={handleSend}
               onConfirmAction={handleConfirm}
             />
-            <InputBar onSend={handleSend} isLoading={isLoading} />
+            <InputBar
+              onSend={handleSend}
+              isLoading={isLoading}
+              models={models}
+              defaultModel={defaultModel}
+              modelsLoading={modelsLoading}
+              onModelChange={setSelectedModel}
+              hasModel={!modelsLoading && !!(selectedModel || defaultModel)}
+            />
           </div>
         </div>
       )}

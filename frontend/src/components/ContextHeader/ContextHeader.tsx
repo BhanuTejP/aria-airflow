@@ -5,19 +5,27 @@ interface Props {
 }
 
 export function ContextHeader({ context }: Props) {
+  const { dag_id, dag_run_id, task_id } = context;
+  if (!dag_id && !dag_run_id && !task_id) return null;
+
   return (
     <div
       style={{
-        padding: '8px 12px',
+        padding: '6px 12px',
         borderBottom: '1px solid var(--color-border)',
-        fontSize: 12,
+        fontSize: 11,
         color: 'var(--color-text-muted)',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 4,
+        overflow: 'hidden',
+        whiteSpace: 'nowrap',
+        textOverflow: 'ellipsis',
       }}
     >
-      <strong style={{ textTransform: 'uppercase', letterSpacing: 1 }}>{context.page_type}</strong>
-      {context.dag_id && <span> · {context.dag_id}</span>}
-      {context.dag_run_id && <span> · {context.dag_run_id.slice(-16)}</span>}
-      {context.task_id && <span> · {context.task_id}</span>}
+      {dag_id && <span>{dag_id}</span>}
+      {dag_run_id && <><span style={{ opacity: 0.4 }}>·</span><span>{dag_run_id.slice(-16)}</span></>}
+      {task_id && <><span style={{ opacity: 0.4 }}>·</span><span>{task_id}</span></>}
     </div>
   );
 }

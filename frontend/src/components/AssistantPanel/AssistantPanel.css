@@ -25,8 +25,30 @@
   white-space: nowrap;
   font-weight: 600;
 }
+.assistant-panel--fullscreen {
+  left: 0;
+  width: 100%;
+  border-left: none;
+  box-shadow: none;
+}
+
+.assistant-panel__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.assistant-panel--fullscreen .assistant-panel__body {
+  max-width: 860px;
+  width: 100%;
+  margin: 0 auto;
+}
+
 .assistant-panel__reset,
-.assistant-panel__close {
+.assistant-panel__close,
+.assistant-panel__theme,
+.assistant-panel__fullscreen {
   background: none;
   border: none;
   cursor: pointer;

@@ -111,7 +111,7 @@ class NLQueryWorkflow(BaseWorkflow):
             ]
 
             # LLM formats results into human-readable answer
-            fmt_system, fmt_user = qe.build_format_prompt(message, sql, rows)
+            fmt_system, fmt_user = qe.build_format_prompt(message, sql, rows, history=history)
             raw_answer = await self._llm.call_raw(
                 system=fmt_system,
                 user_message=fmt_user,

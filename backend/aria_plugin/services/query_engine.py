@@ -164,16 +164,31 @@ Rules:
     FROM dag
 - For follow-up messages like "show all", "remaining", "rest of them", "what about the other N",
   remove the LIMIT or use OFFSET to page past already-shown results.
+- For "why is X paused/failed/in state Y?" questions: Airflow does NOT store the reason for state
+  changes. Do NOT query for error counts or failed runs as a proxy for "why". Instead generate a
+  query that returns contextual columns (dag_id, owners, timetable_summary, description, tags via
+  JOIN with dag_tag) so the user can infer the reason.
 - Always generate a SQL query. Never return NOT_A_QUERY or any explanation.
 - Return ONLY the SQL query. No explanation, no markdown, no code fences.
 """.strip()
 
 _FORMAT_SYSTEM = """
 You are an Airflow assistant. Summarize database results in plain English.
+Rules you must follow:
+1. Consistency: If conversation history is provided, do NOT contradict totals or counts already
+   established in that history (e.g. if the total was confirmed as 89, never say 50 is the total).
+2. LIMIT transparency: If limit_applied is a number, explicitly tell the user "a LIMIT of N was
+   applied — only the first N rows are shown, the true total may be higher." Never state the LIMIT
+   value as the total. If limit_applied is null, the rows ARE the complete result set.
+3. State-reason questions: For "why is X paused/failed?" — Airflow does not store the reason for
+   state changes. Acknowledge this clearly, then describe the contextual data shown (owners,
+   schedule, description) as clues that may help infer the reason.
+4. Always reference specific DAG names, counts, or values from the returned rows.
+
 Respond with JSON:
 {
-  "summary": "<one sentence headline with the key number/finding>",
-  "answer": "<detailed answer. Rules: (1) If limit_applied is provided, explicitly tell the user that a LIMIT of N was applied, so only N rows are shown — the true total is unknown. Offer to run a COUNT query. Never state the LIMIT value as the total. (2) If limit_applied is null, the rows shown ARE the complete result set. (3) Always reference specific DAG names, counts, or values from the data.>",
+  "summary": "<one sentence headline>",
+  "answer": "<detailed answer following all rules above>",
   "follow_up_questions": ["<relevant follow-up 1>", "<relevant follow-up 2>"]
 }
 """.strip()
@@ -247,15 +262,23 @@ def _extract_limit(sql: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def build_format_prompt(message: str, sql: str, rows: list[dict]) -> tuple[str, str]:
+def build_format_prompt(message: str, sql: str, rows: list[dict], history: list[dict] | None = None) -> tuple[str, str]:
     import json
     limit = _extract_limit(sql)
     limit_note = (
         f"limit_applied: {limit} (only the first {limit} rows are shown — "
-        "the true total matching this query is unknown)"
+        "the true total may be higher; do not state the limit as the total)"
         if limit else "limit_applied: null (these are all matching rows)"
     )
+    history_block = ""
+    if history:
+        lines = "\n".join(
+            f"Human: {h.get('user', '')}\nAria: {h.get('assistant', '')}"
+            for h in history[-3:]
+        )
+        history_block = f"Conversation history (do not contradict established facts):\n{lines}\n\n"
     user = (
+        f"{history_block}"
         f"User question: {message}\n\n"
         f"SQL executed:\n{sql}\n\n"
         f"{limit_note}\n\n"

@@ -20,7 +20,7 @@ _GREETING_WORDS = {
 
 _KEYWORD_INTENTS: list[tuple[list[str], str]] = [
     # "retry the" avoids false positive on "retry policy" (a knowledge_qa question)
-    (["retry the", "rerun", "trigger", "clear downstream", "restart the dag", "unpause", "pause the dag"], "safe_action"),
+    (["retry the", "rerun", "trigger", "clear downstream", "restart the dag", "unpause", "pause the"], "safe_action"),
     (["why did", "root cause", "what caused", "investigate", "debug this run"], "run_investigation"),
     # "the log" catches "the logs" / "in the log" / "show the log" via substring
     (["summarize log", "the log", "log error", "stack trace", "log shows"], "log_analysis"),

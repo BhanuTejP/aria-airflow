@@ -82,7 +82,7 @@ _KEYWORDS: dict[str, list[tuple[str, float]]] = {
         ("clear downstream", 0.8),
         ("restart the dag", 0.8),
         ("unpause", 0.7),
-        ("pause the dag", 0.7),
+        ("pause the", 0.6),
     ],
     "nl_query": [
         ("how many", 0.5),
@@ -119,7 +119,7 @@ def pick_intent(scores: dict[str, float]) -> tuple[str, float] | None:
     if top_score < THRESHOLD:
         return None
     second_score = ranked[1][1] if len(ranked) > 1 else 0.0
-    if top_score - second_score < MARGIN:
+    if top_score - second_score < MARGIN - 1e-9:  # epsilon avoids float rounding (0.5-0.4 = 0.0999...)
         return None  # two intents too close → LLM for disambiguation
     return top_intent, top_score
 

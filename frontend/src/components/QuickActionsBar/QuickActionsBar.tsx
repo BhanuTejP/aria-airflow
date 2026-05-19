@@ -18,6 +18,7 @@ export function QuickActionsBar({ onAction }: Props) {
   return (
     <div
       style={{
+        flexShrink: 0,
         display: 'flex',
         flexWrap: 'wrap',
         gap: 6,

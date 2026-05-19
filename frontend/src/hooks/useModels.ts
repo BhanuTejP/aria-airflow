@@ -19,7 +19,7 @@ export function useModels(): UseModelsResult {
     getModels()
       .then((data) => {
         setModels(data.models);
-        setDefaultModel(data.default);
+        setDefaultModel(data.default || data.models[0]?.id || '');
       })
       .catch((err: Error) => setError(err.message))
       .finally(() => setLoading(false));

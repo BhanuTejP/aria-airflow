@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useAssistant } from '../../hooks/useAssistant';
 import { useModels } from '../../hooks/useModels';
 import { useTheme } from '../../hooks/useTheme';
@@ -14,6 +14,10 @@ export function AssistantPanel() {
   const { messages, isLoading, error, sessionId, sendMessage, confirmPendingAction, reset } =
     useAssistant();
   const { models, defaultModel, loading: modelsLoading } = useModels();
+
+  useEffect(() => {
+    if (defaultModel && !selectedModel) setSelectedModel(defaultModel);
+  }, [defaultModel]);
 
   const handleSend = useCallback(
     (text: string) => sendMessage(text, selectedModel || defaultModel),

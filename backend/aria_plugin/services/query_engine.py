@@ -168,10 +168,20 @@ Respond with JSON:
 
 
 _NEEDS_SQL_SYSTEM = """
-You decide whether an Airflow assistant question requires a database query.
+You decide whether an Airflow assistant question requires querying the Airflow metadata database.
 
-Answer YES if the question asks for any data from Airflow: counts, states, runs, tasks, durations, owners, schedules, failures, comparisons, or any metric.
-Answer NO if the question is purely conversational: asking for a URL, an explanation of a concept, a definition, or something not in the database.
+Answer YES for any of these:
+- Counts, totals, or aggregates ("how many DAGs", "dags count", "number of failed runs")
+- States or statuses ("which DAGs are running", "show active tasks", "any failures today")
+- Durations or metrics ("slowest DAG", "average run time")
+- Schedules or owners ("which DAGs run daily", "who owns etl_dag")
+- History or trends ("runs last week", "failure rate over time")
+- Listing or filtering ("list paused DAGs", "DAGs with errors")
+
+Answer NO only for:
+- Purely conversational messages ("hi", "thanks", "what can you do")
+- Concept explanations ("what is a DAG", "what does paused mean", "explain XComs")
+- Requests for a URL to a specific DAG page
 
 Reply with exactly one word: YES or NO.
 """.strip()
@@ -204,13 +214,11 @@ def build_sql_prompt(message: str, history: list[dict] | None = None) -> tuple[s
 
 
 def extract_sql(llm_response: str) -> str | None:
-    """Returns the SQL query, or None if the response is not a valid SELECT."""
-    # Strip markdown code fences if present
+    """Return the first SELECT statement found in the response, or None."""
     cleaned = re.sub(r"```(?:sql)?", "", llm_response, flags=re.IGNORECASE).replace("```", "").strip()
-    sql = cleaned.split(";")[0].strip()
-    if not sql.upper().startswith("SELECT"):
-        return None
-    return sql
+    # Search for SELECT anywhere — LLMs sometimes prefix with a short explanation.
+    m = re.search(r"(SELECT\b.+?)(?:;|$)", cleaned, re.IGNORECASE | re.DOTALL)
+    return m.group(1).strip() if m else None
 
 
 def execute_sql(sql: str) -> list[dict]:

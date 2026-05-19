@@ -55,33 +55,21 @@ class NLQueryWorkflow(BaseWorkflow):
             log.info("[nl_query] needs_sql=%s for message=%r", needs_sql, message)
             completed.append("sql_classification")
 
-            if needs_sql:
-                # Step 2: LLM generates SQL
-                system, user_msg = qe.build_sql_prompt(message, history)
-                raw_sql = await self._llm.call_raw(
-                    system=system,
-                    user_message=user_msg,
-                    model=self._model,
-                    max_tokens=512,
-                )
-                completed.append("sql_generation")
-                sql = qe.extract_sql(raw_sql)
-            else:
-                sql = None
-
-            if sql is None:
-                log.info("[nl_query] non-data question detected, answering from context")
-                history_context = "\n".join(
-                    f"User: {h.get('user','')}\nAssistant: {h.get('assistant','')}"
-                    for h in (history or [])[-4:]
-                )
+            if not needs_sql:
+                # Conversational question — explain concepts or ask for clarification.
+                log.info("[nl_query] no SQL needed, answering conversationally")
                 raw_answer = await self._llm.call_raw(
                     system=(
-                        "You are an Airflow assistant. Answer the user's question using the conversation history.\n"
-                        "If the user asks for a URL or link to a DAG, construct it as: http://localhost:8080/dags/<dag_id>/grid\n"
-                        "If you cannot determine the dag_id from history, say so clearly. Be concise."
+                        "You are Aria, an Apache Airflow assistant. Answer the user's question clearly "
+                        "and concisely.\n"
+                        "If the question is vague or could mean multiple things, ask one focused "
+                        "clarifying question rather than guessing.\n"
+                        "For example, 'dags count' could mean all DAGs, active only, failed, paused, "
+                        "etc. — ask which they want.\n"
+                        "If they ask for a link to a specific DAG, respond with: "
+                        "http://localhost:8080/dags/<dag_id>/grid"
                     ),
-                    user_message=f"Conversation history:\n{history_context}\n\nUser question: {message}",
+                    user_message=message,
                     model=self._model,
                     max_tokens=512,
                 )
@@ -92,6 +80,34 @@ class NLQueryWorkflow(BaseWorkflow):
                     evidence=[],
                     entities=[],
                     follow_up_questions=[],
+                )
+
+            # Step 2: LLM generates SQL
+            system, user_msg = qe.build_sql_prompt(message, history)
+            raw_sql = await self._llm.call_raw(
+                system=system,
+                user_message=user_msg,
+                model=self._model,
+                max_tokens=512,
+            )
+            completed.append("sql_generation")
+            sql = qe.extract_sql(raw_sql)
+
+            if sql is None:
+                log.warning("[nl_query] SQL extraction failed for needs_sql=True, raw=%r", raw_sql[:200])
+                return FactAnswerResponse(
+                    summary="",
+                    answer=(
+                        "I understood this as a data question but couldn't generate a valid query. "
+                        "Could you rephrase it more specifically? For example:\n"
+                        "- 'How many active DAGs are there?'\n"
+                        "- 'Show DAGs that failed today'\n"
+                        "- 'Count of running task instances right now'"
+                    ),
+                    confidence=ConfidenceLevel.LOW,
+                    evidence=[],
+                    entities=[],
+                    follow_up_questions=["How many active DAGs are there?", "Which DAGs failed today?"],
                 )
 
             log.info("[nl_query] generated SQL: %s", sql)

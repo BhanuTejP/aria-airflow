@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from aria_plugin.config import AssistantSettings
+from aria_plugin.orchestration import heuristic_scorer as hs
 
 log = logging.getLogger("assistant.intent_router")
 
@@ -39,7 +40,7 @@ _VALID_INTENTS = {
 @dataclass
 class RoutingResult:
     intent: str
-    routing_source: str  # greeting_rule | keyword_rule | llm | llm_low_confidence | default
+    routing_source: str  # greeting_rule | keyword_rule | heuristic | llm | llm_low_confidence | default
     confidence: float = 1.0
 
 
@@ -74,7 +75,33 @@ class IntentRouter:
                 log.info("[intent_router] routing_source=keyword_rule intent=%s", intent)
                 return RoutingResult(intent=intent, routing_source="keyword_rule")
 
-        # 3 — LLM semantic classifier (fallback for ambiguous messages)
+        # 3 — Heuristic scoring: weighted keyword signals across all intent categories.
+        #     Routes without LLM when one intent clearly dominates (score >= threshold,
+        #     margin >= MARGIN above the second-best). Falls through to LLM if ambiguous.
+        scores = hs.score_intents(msg_lower)
+        heuristic = hs.pick_intent(scores)
+        if heuristic:
+            h_intent, h_score = heuristic
+            dag_requiring = {"run_investigation", "log_analysis", "safe_action"}
+            if h_intent in dag_requiring and not page_context.get("dag_id"):
+                log.info(
+                    "[intent_router] routing_source=heuristic heuristic→%s but no dag_id, "
+                    "falling back to %s (scores: %s)",
+                    h_intent, _DEFAULT_INTENT, hs.top_scores_summary(scores),
+                )
+                return RoutingResult(intent=_DEFAULT_INTENT, routing_source="heuristic", confidence=h_score)
+            log.info(
+                "[intent_router] routing_source=heuristic intent=%s score=%.2f (scores: %s)",
+                h_intent, h_score, hs.top_scores_summary(scores),
+            )
+            return RoutingResult(intent=h_intent, routing_source="heuristic", confidence=h_score)
+
+        log.debug(
+            "[intent_router] heuristic inconclusive, calling LLM (scores: %s)",
+            hs.top_scores_summary(scores),
+        )
+
+        # 4 — LLM semantic classifier (fallback for ambiguous messages)
         has_llm = self._llm and (
             self._settings.ollama_enabled or self._settings.llm_api_key.get_secret_value()
         )
@@ -114,5 +141,6 @@ class IntentRouter:
             except Exception as exc:
                 log.error("[intent_router] LLM classification failed: %s", exc)
 
+        # 5 — Default: no rule, heuristic, or LLM produced a usable result
         log.info("[intent_router] routing_source=default intent=%s", _DEFAULT_INTENT)
         return RoutingResult(intent=_DEFAULT_INTENT, routing_source="default")

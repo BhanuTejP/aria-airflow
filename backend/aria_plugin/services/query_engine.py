@@ -155,7 +155,7 @@ Rules:
   * GROUP BY queries (one row per group) or plain list queries: add LIMIT 50.
   * Example with no LIMIT: SELECT COUNT(*) AS total FROM dag
   * Example with LIMIT 50: SELECT dag_id, COUNT(*) AS runs FROM dag_run GROUP BY dag_id ORDER BY runs DESC LIMIT 50
-- If the question refers to a specific dag_id mentioned in conversation history, use it in the WHERE clause.
+- If the user's question refers to a specific dag_id that appears by name in the conversation history, use that dag_id in the WHERE clause. Do NOT use any other values from history (user messages, greetings, phrases) as filter values in the query.
 - For count/summary questions, include a breakdown rather than a single number. Example for "dags count":
     SELECT COUNT(*) AS total,
            SUM(CASE WHEN is_paused=0 THEN 1 ELSE 0 END) AS active,
@@ -204,7 +204,7 @@ def build_needs_sql_prompt(message: str, history: list[dict] | None = None) -> t
     if history:
         recent = history[-4:]
         lines = "\n".join(
-            f"  {'User' if i % 2 == 0 else 'Assistant'}: {h.get('user', h.get('assistant', ''))}"
+            f"  {'Human' if i % 2 == 0 else 'Aria'}: {h.get('user', h.get('assistant', ''))}"
             for i, h in enumerate(recent)
         )
         history_block = f"Recent conversation:\n{lines}\n\n"
@@ -217,7 +217,7 @@ def build_sql_prompt(message: str, history: list[dict] | None = None) -> tuple[s
     if history:
         recent = history[-4:]  # last 2 exchanges
         lines = "\n".join(
-            f"  {'User' if i % 2 == 0 else 'Assistant'}: {h.get('user', h.get('assistant', ''))}"
+            f"  {'Human' if i % 2 == 0 else 'Aria'}: {h.get('user', h.get('assistant', ''))}"
             for i, h in enumerate(recent)
         )
         history_block = f"Recent conversation:\n{lines}\n"

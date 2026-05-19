@@ -69,3 +69,40 @@ def test_context_resolver_extracts_from_page_context():
     resolved = resolver.resolve(ctx, "why did it fail?")
     assert resolved.dag_id == "etl_dag"
     assert resolved.dag_run_id == "run1"
+
+
+def test_context_resolver_extracts_dag_id_from_why_pattern():
+    resolver = ContextResolver()
+    resolved = resolver.resolve(None, "why is customer_sync failing?")
+    assert resolved.dag_id == "customer_sync"
+
+
+def test_context_resolver_extracts_dag_id_snake_case_fallback():
+    resolver = ContextResolver()
+    resolved = resolver.resolve(None, "check the etl_daily_load run")
+    assert resolved.dag_id == "etl_daily_load"
+
+
+def test_context_resolver_page_context_takes_precedence():
+    resolver = ContextResolver()
+    ctx = PageContext(dag_id="actual_dag")
+    resolved = resolver.resolve(ctx, "why is other_dag failing?")
+    assert resolved.dag_id == "actual_dag"
+
+
+def test_context_resolver_no_entity_returns_none():
+    resolver = ContextResolver()
+    resolved = resolver.resolve(None, "why is it failing?")
+    assert resolved.dag_id is None
+
+
+def test_context_resolver_extracts_task_id_from_message():
+    resolver = ContextResolver()
+    resolved = resolver.resolve(None, "show the logs for task load_data")
+    assert resolved.task_id == "load_data"
+
+
+def test_context_resolver_extracts_dag_id_from_x_dag_pattern():
+    resolver = ContextResolver()
+    resolved = resolver.resolve(None, "the customer_sync dag keeps failing")
+    assert resolved.dag_id == "customer_sync"

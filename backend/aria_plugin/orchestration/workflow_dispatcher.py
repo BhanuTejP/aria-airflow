@@ -7,7 +7,7 @@ from aria_plugin.context import AppContext
 
 log = logging.getLogger("assistant.dispatcher")
 from aria_plugin.models.audit import AuditRecord
-from aria_plugin.models.requests import ChatRequest
+from aria_plugin.models.requests import ChatRequest, PageContext
 from aria_plugin.models.responses import BaseAssistantResponse, DebugMetadata
 from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
 from aria_plugin.orchestration.context_resolver import ContextResolver
@@ -44,16 +44,33 @@ class WorkflowDispatcher:
         page_context = request.page_context
         history = self._ctx.session_store.get_history(request.session_id)
 
+        # Resolve entities from message text + page context before routing so that
+        # both the dag_id guard in the router and the workflows receive enriched context.
+        resolved = self._context_resolver.resolve(page_context, request.message)
+        enriched = PageContext(
+            page_type=resolved.page_type,
+            dag_id=resolved.dag_id,
+            dag_run_id=resolved.dag_run_id,
+            task_id=resolved.task_id,
+            try_number=resolved.try_number,
+            map_index=resolved.map_index,
+        )
+        if resolved.dag_id and not (page_context and page_context.dag_id):
+            log.info(
+                "[dispatcher] entity_extraction dag_id=%r extracted from message",
+                resolved.dag_id,
+            )
+
         routing = await self._intent_router.classify(
             request.message,
-            page_context.model_dump() if page_context else {},
+            enriched.model_dump(),
         )
         log.info(
             "[dispatcher] intent=%s routing_source=%s confidence=%.2f session=%s",
             routing.intent, routing.routing_source, routing.confidence, request.session_id,
         )
 
-        response = await self._run_workflow(routing.intent, request, history, user_permissions or [])
+        response = await self._run_workflow(routing.intent, request, enriched, history, user_permissions or [])
 
         elapsed_ms = (time.monotonic() - start) * 1000
         log.info(
@@ -77,10 +94,10 @@ class WorkflowDispatcher:
         record = AuditRecord(
             session_id=request.session_id,
             user_id=user_id,
-            page_type=page_context.page_type if page_context else "nav",
-            dag_id=page_context.dag_id if page_context else None,
-            dag_run_id=page_context.dag_run_id if page_context else None,
-            task_id=page_context.task_id if page_context else None,
+            page_type=enriched.page_type,
+            dag_id=enriched.dag_id,
+            dag_run_id=enriched.dag_run_id,
+            task_id=enriched.task_id,
             intent=routing.intent,
             confidence=str(response.confidence),
             routing_source=routing.routing_source,
@@ -95,11 +112,12 @@ class WorkflowDispatcher:
         self,
         intent: str,
         request: ChatRequest,
+        page_context: PageContext,
         history: list[dict],
         user_permissions: list[str],
     ) -> BaseAssistantResponse:
         ctx = self._ctx
-        pc = request.page_context
+        pc = page_context
         msg = request.message
         sid = request.session_id
         hist = history

@@ -5,6 +5,34 @@ from dataclasses import dataclass
 
 from aria_plugin.models.requests import PageContext
 
+# Context-aware patterns tried in order; first non-excluded match wins.
+_DAG_CONTEXT_PATTERNS: list[re.Pattern] = [
+    re.compile(r'\bdag[_\s]id[:\s=]+([a-z0-9_]+)', re.IGNORECASE),
+    re.compile(r'\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\s+dag\b', re.IGNORECASE),
+    re.compile(r'\bwhy\s+(?:is|did)\s+([a-z][a-z0-9_]{2,})\s+(?:fail|failing|broken)', re.IGNORECASE),
+    re.compile(r'\b(?:debug|investigate)\s+([a-z][a-z0-9_]{2,})\b', re.IGNORECASE),
+]
+
+_TASK_CONTEXT_PATTERNS: list[re.Pattern] = [
+    re.compile(r'\btask[_\s]id[:\s=]+([a-z0-9_]+)', re.IGNORECASE),
+    re.compile(r'\btask\s+([a-z][a-z0-9_]{2,})\b', re.IGNORECASE),
+    re.compile(r'\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\s+task\b', re.IGNORECASE),
+]
+
+# Anything in these sets is NOT a valid entity candidate.
+_CONTEXT_PATTERN_EXCLUDED = frozenset({
+    "the", "this", "that", "it", "its", "my", "our", "your", "their",
+    "a", "an", "all", "any",
+    "dag", "run", "task", "pipeline", "workflow", "job", "process",
+})
+_FIELD_NAMES = frozenset({
+    "dag_id", "run_id", "task_id", "dag_run_id", "task_instance",
+    "dag_run", "dag_runs", "task_runs", "page_type", "try_number", "map_index",
+})
+
+# Fallback: any snake_case token (word_with_underscores) is almost certainly an ID.
+_SNAKE_CASE = re.compile(r'\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b')
+
 
 @dataclass
 class ResolvedContext:
@@ -34,13 +62,29 @@ class ContextResolver:
         )
 
     def _extract_dag_id(self, message: str) -> str | None:
-        match = re.search(r"\bdag[_\s]+id[:\s]+([a-z0-9_]+)", message, re.IGNORECASE)
-        return match.group(1) if match else None
+        msg = message.lower()
+        for pattern in _DAG_CONTEXT_PATTERNS:
+            m = pattern.search(msg)
+            if m:
+                candidate = m.group(1)
+                if candidate not in _CONTEXT_PATTERN_EXCLUDED:
+                    return candidate
+        # Fallback: first snake_case token that is not a known field name.
+        for candidate in _SNAKE_CASE.findall(msg):
+            if candidate not in _FIELD_NAMES:
+                return candidate
+        return None
 
     def _extract_run_id(self, message: str) -> str | None:
-        match = re.search(r"\brun[_\s]+id[:\s]+(\S+)", message, re.IGNORECASE)
-        return match.group(1) if match else None
+        m = re.search(r'\brun[_\s]id[:\s=]+(\S+)', message, re.IGNORECASE)
+        return m.group(1) if m else None
 
     def _extract_task_id(self, message: str) -> str | None:
-        match = re.search(r"\btask[_\s]+id[:\s]+([a-z0-9_]+)", message, re.IGNORECASE)
-        return match.group(1) if match else None
+        msg = message.lower()
+        for pattern in _TASK_CONTEXT_PATTERNS:
+            m = pattern.search(msg)
+            if m:
+                candidate = m.group(1)
+                if candidate not in _CONTEXT_PATTERN_EXCLUDED:
+                    return candidate
+        return None

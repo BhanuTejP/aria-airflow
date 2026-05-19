@@ -43,6 +43,7 @@ class WorkflowDispatcher:
         start = time.monotonic()
         page_context = request.page_context
         history = self._ctx.session_store.get_history(request.session_id)
+        log.debug("[dispatcher] session=%s history_length=%d", request.session_id, len(history))
 
         # Resolve entities from message text + page context before routing so that
         # both the dag_id guard in the router and the workflows receive enriched context.

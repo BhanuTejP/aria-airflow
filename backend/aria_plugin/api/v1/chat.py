@@ -26,8 +26,9 @@ async def chat(
     perms = await ctx.airflow_adapter.get_user_permissions(user_token)
     dispatcher = WorkflowDispatcher(ctx=ctx)
     response = await dispatcher.dispatch(request, user_id=user_id, user_permissions=perms)
-    log.info("[chat] response_type=%s confidence=%s summary=%r",
-             response.response_type, response.confidence, response.summary)
+    log.info("[chat] session=%s response_type=%s confidence=%s answer=%r",
+             request.session_id, response.response_type, response.confidence,
+             (response.summary or response.answer)[:100])
     return response.model_dump()
 
 

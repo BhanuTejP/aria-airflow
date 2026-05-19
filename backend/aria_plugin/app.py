@@ -4,6 +4,7 @@ import logging
 import logging.handlers
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -35,17 +36,22 @@ def _configure_logging(settings: AssistantSettings) -> None:
     stream_handler.setFormatter(formatter)
     log.addHandler(stream_handler)
 
-    # Write to $AIRFLOW_HOME/logs/aria/aria_assistant.log when AIRFLOW_HOME is set.
+    # Write to $AIRFLOW_HOME/logs/aria/<date>/aria_assistant_<timestamp>.log
+    # Date folder makes daily archival easy; timestamp in filename marks each
+    # webserver start so restarts create a fresh file within the same day.
     airflow_home = os.environ.get("AIRFLOW_HOME")
     if airflow_home:
-        log_dir = Path(airflow_home) / "logs" / "aria"
+        now = datetime.now()
+        date_str = now.strftime("%Y-%m-%d")
+        ts_str = now.strftime("%Y%m%d_%H%M%S")
+        log_dir = Path(airflow_home) / "logs" / "aria" / date_str
         try:
             log_dir.mkdir(parents=True, exist_ok=True)
-            log_file = log_dir / "aria_assistant.log"
+            log_file = log_dir / f"aria_assistant_{ts_str}.log"
             file_handler = logging.handlers.RotatingFileHandler(
                 log_file,
-                maxBytes=10 * 1024 * 1024,  # 10 MB per file
-                backupCount=5,
+                maxBytes=10 * 1024 * 1024,  # 10 MB — rotates as .1/.2/... if huge
+                backupCount=3,
                 encoding="utf-8",
             )
             file_handler.setFormatter(formatter)

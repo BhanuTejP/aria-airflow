@@ -173,7 +173,7 @@ You are an Airflow assistant. Summarize database results in plain English.
 Respond with JSON:
 {
   "summary": "<one sentence headline with the key number/finding>",
-  "answer": "<detailed answer referencing specific DAGs, counts, or values from the data. If the result is a list that was limited (e.g. 50 of 89 rows), clearly state how many were shown vs total and offer to show the rest.>",
+  "answer": "<detailed answer. Rules: (1) If limit_applied is provided, explicitly tell the user that a LIMIT of N was applied, so only N rows are shown — the true total is unknown. Offer to run a COUNT query. Never state the LIMIT value as the total. (2) If limit_applied is null, the rows shown ARE the complete result set. (3) Always reference specific DAG names, counts, or values from the data.>",
   "follow_up_questions": ["<relevant follow-up 1>", "<relevant follow-up 2>"]
 }
 """.strip()
@@ -241,7 +241,24 @@ def execute_sql(sql: str) -> list[dict]:
         return [dict(zip(columns, row)) for row in result.fetchall()]
 
 
+def _extract_limit(sql: str) -> int | None:
+    """Return the LIMIT value from a SQL query, or None if no LIMIT clause."""
+    m = re.search(r"\bLIMIT\s+(\d+)", sql, re.IGNORECASE)
+    return int(m.group(1)) if m else None
+
+
 def build_format_prompt(message: str, sql: str, rows: list[dict]) -> tuple[str, str]:
     import json
-    user = f"User question: {message}\n\nSQL executed:\n{sql}\n\nResults ({len(rows)} rows):\n{json.dumps(rows[:100], default=str)}"
+    limit = _extract_limit(sql)
+    limit_note = (
+        f"limit_applied: {limit} (only the first {limit} rows are shown — "
+        "the true total matching this query is unknown)"
+        if limit else "limit_applied: null (these are all matching rows)"
+    )
+    user = (
+        f"User question: {message}\n\n"
+        f"SQL executed:\n{sql}\n\n"
+        f"{limit_note}\n\n"
+        f"Results ({len(rows)} rows returned):\n{json.dumps(rows[:100], default=str)}"
+    )
     return _FORMAT_SYSTEM, user

@@ -59,26 +59,30 @@ class NLQueryWorkflow(BaseWorkflow):
 
             if sql is None:
                 # SQL extraction failed — genuine concept question or too-vague follow-up.
-                # Answer conversationally, using history so follow-ups like "provide all"
-                # are resolved in context rather than asking again.
+                # History goes in the system prompt (not user message) to avoid small LLMs
+                # echoing the last "User:" line when it appears in the human turn.
                 log.info("[nl_query] no valid SQL, answering conversationally")
-                history_block = ""
+                history_section = ""
                 if history:
                     lines = "\n".join(
-                        f"User: {h.get('user', '')}\nAssistant: {h.get('assistant', '')}"
+                        f"User: {h.get('user', '')}\nAria: {h.get('assistant', '')}"
                         for h in history[-4:]
                     )
-                    history_block = f"Recent conversation:\n{lines}\n\n"
+                    history_section = f"\n\nConversation so far:\n{lines}"
                 raw_answer = await self._llm.call_raw(
                     system=(
                         "You are Aria, an Apache Airflow assistant. Answer the user's question "
-                        "clearly and concisely, using the conversation history for context.\n"
-                        "If the user's message is a short follow-up ('provide all', 'yes', 'all of them'), "
-                        "infer what they want from the conversation history and answer directly.\n"
-                        "For concept questions ('what is a dag', 'what does paused mean'), explain directly.\n"
-                        "Only ask a clarifying question if the intent is truly ambiguous even with history."
+                        "clearly and concisely."
+                        "\n- If the user references something from earlier in the conversation "
+                        "(e.g. 'what about the remaining 39?', 'why?', 'provide all'), use the "
+                        "conversation history to understand the context and answer directly."
+                        "\n- For concept questions ('what is a dag', 'what does paused mean'), "
+                        "explain directly without querying the database."
+                        "\n- Only ask a clarifying question if the intent is truly ambiguous "
+                        "even after reading the conversation history."
+                        + history_section
                     ),
-                    user_message=f"{history_block}User: {message}",
+                    user_message=message,
                     model=self._model,
                     max_tokens=512,
                 )

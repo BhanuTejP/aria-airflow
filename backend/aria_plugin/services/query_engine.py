@@ -150,15 +150,17 @@ Rules:
 - For "this week" use: start_date >= date('now', '-7 days')
 - For "this month" use: start_date >= date('now', '-30 days')
 - Duration in seconds: (julianday(end_date) - julianday(start_date)) * 86400
-- Always add LIMIT (default 50) unless counting.
-- If the question refers to a specific dag_id mentioned in conversation history, use it directly in the WHERE clause.
-- For count/summary questions without a specific filter, include a useful breakdown. Example: for "dags count" or "how many dags":
+- Add LIMIT 50 only for list/detail queries (e.g. showing rows of DAG IDs, task instances).
+  Do NOT add LIMIT for aggregate queries using COUNT, SUM, AVG, MAX, MIN — these return one row.
+- If the question refers to a specific dag_id mentioned in conversation history, use it in the WHERE clause.
+- For count/summary questions, include a breakdown rather than a single number. Example for "dags count":
     SELECT COUNT(*) AS total,
            SUM(CASE WHEN is_paused=0 THEN 1 ELSE 0 END) AS active,
            SUM(CASE WHEN is_paused=1 THEN 1 ELSE 0 END) AS paused,
            SUM(CASE WHEN has_import_errors=1 THEN 1 ELSE 0 END) AS with_errors
     FROM dag
-- For follow-up messages like "provide all", "all of them", "yes", resolve what was asked in the conversation history and generate the appropriate query.
+- For follow-up messages like "show all", "remaining", "rest of them", "what about the other N",
+  remove the LIMIT or use OFFSET to page past already-shown results.
 - Always generate a SQL query. Never return NOT_A_QUERY or any explanation.
 - Return ONLY the SQL query. No explanation, no markdown, no code fences.
 """.strip()
@@ -168,7 +170,7 @@ You are an Airflow assistant. Summarize database results in plain English.
 Respond with JSON:
 {
   "summary": "<one sentence headline with the key number/finding>",
-  "answer": "<detailed answer referencing specific DAGs, counts, or values from the data>",
+  "answer": "<detailed answer referencing specific DAGs, counts, or values from the data. If the result is a list that was limited (e.g. 50 of 89 rows), clearly state how many were shown vs total and offer to show the rest.>",
   "follow_up_questions": ["<relevant follow-up 1>", "<relevant follow-up 2>"]
 }
 """.strip()

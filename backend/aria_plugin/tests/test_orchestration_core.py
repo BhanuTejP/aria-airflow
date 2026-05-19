@@ -11,20 +11,25 @@ from aria_plugin.models.responses import EvidenceItem
 
 async def test_intent_router_keyword_run_investigation(settings):
     router = IntentRouter(settings=settings, llm_service=None)
-    intent = await router.classify("why did this dag fail yesterday?", {})
-    assert intent == "run_investigation"
+    # run_investigation requires dag_id context
+    result = await router.classify("why did this dag fail yesterday?", {"dag_id": "etl_dag"})
+    assert result.intent == "run_investigation"
+    assert result.routing_source == "keyword_rule"
 
 
 async def test_intent_router_keyword_analytics(settings):
     router = IntentRouter(settings=settings, llm_service=None)
-    intent = await router.classify("which dags fail most frequently?", {})
-    assert intent == "cross_run_analytics"
+    result = await router.classify("which dags fail most frequently?", {})
+    assert result.intent == "cross_run_analytics"
+    assert result.routing_source == "keyword_rule"
 
 
 async def test_intent_router_keyword_safe_action(settings):
     router = IntentRouter(settings=settings, llm_service=None)
-    intent = await router.classify("retry the failed tasks", {})
-    assert intent == "safe_action"
+    # safe_action requires dag_id context
+    result = await router.classify("retry the failed tasks", {"dag_id": "etl_dag"})
+    assert result.intent == "safe_action"
+    assert result.routing_source == "keyword_rule"
 
 
 def test_output_validator_valid_json():

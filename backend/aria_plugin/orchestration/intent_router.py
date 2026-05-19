@@ -1,25 +1,46 @@
 from __future__ import annotations
 
 import logging
+import re
+from dataclasses import dataclass, field
 from typing import Any
 
 from aria_plugin.config import AssistantSettings
 
 log = logging.getLogger("assistant.intent_router")
 
-# Only route to specialized workflows for clearly non-data intents.
-# Everything data/metrics/counts/status goes to nl_query.
+_GREETING_WORDS = {
+    "hi", "hello", "hey", "howdy", "yo", "greetings", "sup", "hiya",
+    "thanks", "thank", "you", "bye", "goodbye", "cheers", "cool", "ok",
+    "okay", "great", "sure", "good", "morning", "afternoon", "evening",
+    "there", "all",
+}
+
+
 _KEYWORD_INTENTS: list[tuple[list[str], str]] = [
-    (["retry", "rerun", "trigger", "clear downstream", "restart the dag", "unpause", "pause the dag"], "safe_action"),
+    # "retry the" avoids false positive on "retry policy" (a knowledge_qa question)
+    (["retry the", "rerun", "trigger", "clear downstream", "restart the dag", "unpause", "pause the dag"], "safe_action"),
     (["why did", "root cause", "what caused", "investigate", "debug this run"], "run_investigation"),
-    (["summarize log", "log error", "stack trace", "in the log", "log shows"], "log_analysis"),
+    # "the log" catches "the logs" / "in the log" / "show the log" via substring
+    (["summarize log", "the log", "log error", "stack trace", "log shows"], "log_analysis"),
+    (["frequently", "often fail", "most failures", "failure trend", "over the last", "historically"], "cross_run_analytics"),
     (["policy", "convention", "runbook", "best practice", "how should we"], "knowledge_qa"),
-    (["recommend", "what should i do", "next step", "how do i recover"], "recommendation"),
+    (["recommend", "what should i do", "next step", "how do i recover", "recovery path", "safest"], "recommendation"),
 ]
 
 _DEFAULT_INTENT = "nl_query"
-_VALID_INTENTS = {"fact_lookup", "run_investigation", "log_analysis", "cross_run_analytics",
-                  "recommendation", "knowledge_qa", "safe_action", "nl_query"}
+_CONFIDENCE_THRESHOLD = 0.70
+_VALID_INTENTS = {
+    "fact_lookup", "run_investigation", "log_analysis", "cross_run_analytics",
+    "recommendation", "knowledge_qa", "safe_action", "nl_query", "general_chat",
+}
+
+
+@dataclass
+class RoutingResult:
+    intent: str
+    routing_source: str  # greeting_rule | keyword_rule | llm | llm_low_confidence | default
+    confidence: float = 1.0
 
 
 class IntentRouter:
@@ -27,37 +48,71 @@ class IntentRouter:
         self._settings = settings
         self._llm = llm_service
 
-    async def classify(self, message: str, page_context: dict[str, Any]) -> str:
-        msg_lower = message.lower()
+    async def classify(self, message: str, page_context: dict[str, Any]) -> RoutingResult:
+        msg_stripped = message.strip()
+        msg_lower = msg_stripped.lower()
+        tokens = set(re.sub(r"[^a-z\s]", "", msg_lower).split())
 
-        # Keyword shortcuts for non-data intents only
+        # 1 — Fast greeting rule: message tokens are a strict subset of conversational words.
+        #     Keeps "hi", "hello there", "thanks!" out of the data pipeline entirely.
+        #     Short-but-ambiguous messages ("what can you do?") fall through to LLM.
+        is_pure_greeting = bool(tokens) and tokens.issubset(_GREETING_WORDS | {""})
+        if is_pure_greeting:
+            log.info("[intent_router] routing_source=greeting_rule intent=general_chat message=%r", msg_stripped[:60])
+            return RoutingResult(intent="general_chat", routing_source="greeting_rule")
+
+        # 2 — Keyword rules (deterministic, O(n) keywords)
         for keywords, intent in _KEYWORD_INTENTS:
             if any(kw in msg_lower for kw in keywords):
                 dag_requiring = {"run_investigation", "log_analysis", "safe_action"}
                 if intent in dag_requiring and not page_context.get("dag_id"):
-                    log.info("[intent_router] keyword→%s but no dag_id, falling back to %s", intent, _DEFAULT_INTENT)
-                    return _DEFAULT_INTENT
-                log.info("[intent_router] keyword match → %s", intent)
-                return intent
+                    log.info(
+                        "[intent_router] routing_source=keyword_rule keyword→%s but no dag_id, "
+                        "falling back to %s", intent, _DEFAULT_INTENT,
+                    )
+                    return RoutingResult(intent=_DEFAULT_INTENT, routing_source="keyword_rule", confidence=0.8)
+                log.info("[intent_router] routing_source=keyword_rule intent=%s", intent)
+                return RoutingResult(intent=intent, routing_source="keyword_rule")
 
-        # Use LLM classification if available
+        # 3 — LLM semantic classifier (fallback for ambiguous messages)
         has_llm = self._llm and (
             self._settings.ollama_enabled or self._settings.llm_api_key.get_secret_value()
         )
         if has_llm:
             try:
-                intent = await self._llm.route_intent(message, page_context)
+                classification = await self._llm.route_intent(message, page_context)
+                intent = classification.intent
+                confidence = classification.confidence
+
                 if intent not in _VALID_INTENTS:
-                    log.warning("[intent_router] LLM returned unknown intent %r, using default", intent)
-                    return _DEFAULT_INTENT
+                    log.warning(
+                        "[intent_router] routing_source=llm returned unknown intent %r, using default", intent,
+                    )
+                    return RoutingResult(intent=_DEFAULT_INTENT, routing_source="llm", confidence=confidence)
+
+                if confidence < _CONFIDENCE_THRESHOLD:
+                    log.info(
+                        "[intent_router] routing_source=llm_low_confidence intent=%s confidence=%.2f "
+                        "< threshold=%.2f, falling back to %s",
+                        intent, confidence, _CONFIDENCE_THRESHOLD, _DEFAULT_INTENT,
+                    )
+                    return RoutingResult(intent=_DEFAULT_INTENT, routing_source="llm_low_confidence", confidence=confidence)
+
                 dag_requiring = {"run_investigation", "log_analysis", "safe_action"}
                 if intent in dag_requiring and not page_context.get("dag_id"):
-                    log.info("[intent_router] LLM→%s but no dag_id, falling back to %s", intent, _DEFAULT_INTENT)
-                    return _DEFAULT_INTENT
-                log.info("[intent_router] LLM classified → %s", intent)
-                return intent
+                    log.info(
+                        "[intent_router] routing_source=llm intent=%s but no dag_id, falling back to %s",
+                        intent, _DEFAULT_INTENT,
+                    )
+                    return RoutingResult(intent=_DEFAULT_INTENT, routing_source="llm", confidence=confidence)
+
+                log.info(
+                    "[intent_router] routing_source=llm intent=%s confidence=%.2f", intent, confidence,
+                )
+                return RoutingResult(intent=intent, routing_source="llm", confidence=confidence)
+
             except Exception as exc:
                 log.error("[intent_router] LLM classification failed: %s", exc)
 
-        log.info("[intent_router] default → %s", _DEFAULT_INTENT)
-        return _DEFAULT_INTENT
+        log.info("[intent_router] routing_source=default intent=%s", _DEFAULT_INTENT)
+        return RoutingResult(intent=_DEFAULT_INTENT, routing_source="default")

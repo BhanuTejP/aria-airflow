@@ -67,6 +67,8 @@ class DebugMetadata(BaseModel):
     redactions_applied: int = 0
     validation_repair_attempted: bool = False
     intent: str | None = None
+    routing_source: str | None = None
+    routing_confidence: float | None = None
 
 
 class BaseAssistantResponse(BaseModel):

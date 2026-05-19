@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
 from aria_plugin.config import AssistantSettings
@@ -11,15 +12,18 @@ from aria_plugin.services.llm.prompt_service import PromptService
 
 log = logging.getLogger("assistant.llm")
 
-_KEYWORD_INTENTS: list[tuple[list[str], str]] = [
-    (["why did", "why fail", "what failed", "root cause", "failed run", "failed task"], "run_investigation"),
-    (["summarize log", "log error", "what error", "stack trace", "in the log"], "log_analysis"),
-    (["frequently", "often fail", "trend", "unstable", "most fail", "last 30 days", "last 14 days", "over time"], "cross_run_analytics"),
-    (["retry", "rerun", "clear downstream", "trigger", "restart the"], "safe_action"),
-    (["what should", "recommend", "next step", "safest", "what to do"], "recommendation"),
-    (["policy", "standard", "convention", "runbook", "best practice", "how should", "what is our"], "knowledge_qa"),
-]
 _DEFAULT_INTENT = "nl_query"
+
+_VALID_INTENTS = {
+    "nl_query", "fact_lookup", "run_investigation", "log_analysis",
+    "cross_run_analytics", "recommendation", "knowledge_qa", "safe_action", "general_chat",
+}
+
+
+@dataclass
+class IntentClassification:
+    intent: str
+    confidence: float
 
 
 class LLMService:
@@ -59,34 +63,42 @@ class LLMService:
 
     async def route_intent(
         self, message: str, page_context: dict[str, Any]
-    ) -> str:
-        msg_lower = message.lower()
-        for keywords, intent in _KEYWORD_INTENTS:
-            if any(kw in msg_lower for kw in keywords):
-                return intent
+    ) -> IntentClassification:
         if self._adapter is not None:
             try:
                 return await self._llm_classify_intent(message, page_context)
-            except Exception:
-                pass
-        return _DEFAULT_INTENT
+            except Exception as exc:
+                log.warning("[llm] route_intent LLM call failed: %s", exc)
+        return IntentClassification(intent=_DEFAULT_INTENT, confidence=1.0)
 
     async def _llm_classify_intent(
         self, message: str, page_context: dict[str, Any]
-    ) -> str:
+    ) -> IntentClassification:
         self._require_adapter()
+        allowed = ", ".join(sorted(_VALID_INTENTS))
         prompt = PromptPayload(
-            system="You classify Airflow assistant queries. Reply with exactly one label from: nl_query, run_investigation, log_analysis, cross_run_analytics, recommendation, knowledge_qa, safe_action, fact_lookup. Use nl_query for ANY question about a specific DAG or task — including schedule interval, owner, tags, paused state, task count, run history, failures, durations, counts, statuses, or metrics. Use knowledge_qa ONLY for general Airflow concepts, policies, or best practices with no specific DAG name. No other text.",
+            system=(
+                f"You classify Airflow assistant queries. Allowed intents: {allowed}.\n"
+                "Use general_chat for greetings, thanks, and non-Airflow chitchat.\n"
+                "Use nl_query for any question about DAG/task data, metrics, states, schedules, or counts.\n"
+                "Use knowledge_qa ONLY for general Airflow concepts or best practices with no specific DAG.\n"
+                'Reply with JSON only: {"intent": "<label>", "confidence": <0.0-1.0>}'
+            ),
             messages=[
                 {"role": "user", "content": f"Context: {json.dumps(page_context)}\nQuery: {message}"}
             ],
         )
         response = await self._adapter.complete(
-            prompt, model=self._effective_default_model(), max_tokens=20
+            prompt, model=self._effective_default_model(), max_tokens=40
         )
-        label = response.content.strip().lower()
-        valid = {"nl_query", "fact_lookup", "run_investigation", "log_analysis", "cross_run_analytics", "recommendation", "knowledge_qa", "safe_action"}
-        return label if label in valid else _DEFAULT_INTENT
+        parsed = self._parse_json_response(response.content)
+        intent = str(parsed.get("intent", _DEFAULT_INTENT)).strip().lower()
+        confidence = float(parsed.get("confidence", 0.5))
+        if intent not in _VALID_INTENTS:
+            log.warning("[llm] _llm_classify_intent unknown intent %r, using default", intent)
+            intent = _DEFAULT_INTENT
+        log.info("[llm] _llm_classify_intent intent=%s confidence=%.2f", intent, confidence)
+        return IntentClassification(intent=intent, confidence=confidence)
 
     def _require_adapter(self) -> None:
         if self._adapter is None:

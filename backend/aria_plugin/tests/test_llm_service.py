@@ -30,13 +30,16 @@ def test_prompt_service_build_prompt():
     assert payload.system is not None
 
 
-async def test_llm_service_route_intent_uses_keyword_fallback(settings, monkeypatch):
+async def test_llm_service_route_intent_returns_default_without_adapter(settings):
+    # Keywords now live in IntentRouter, not LLMService.
+    # Without an LLM adapter, route_intent returns the safe default.
     svc = LLMService(settings=settings)
-    intent = await svc.route_intent(
+    result = await svc.route_intent(
         message="why did this dag fail",
         page_context={"page_type": "dag_run", "dag_id": "etl_dag"},
     )
-    assert intent == "run_investigation"
+    assert result.intent == "nl_query"
+    assert result.confidence == 1.0
 
 
 def test_llm_service_builds_no_adapter_without_key():

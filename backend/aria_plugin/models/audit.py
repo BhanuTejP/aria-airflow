@@ -17,6 +17,8 @@ class AuditRecord(BaseModel):
     task_id: str | None = None
     intent: str = ""
     confidence: str = ""
+    routing_source: str = ""
+    routing_confidence: float | None = None
     services_called: list[str] = Field(default_factory=list)
     model_name: str = ""
     latency_ms: float = 0.0

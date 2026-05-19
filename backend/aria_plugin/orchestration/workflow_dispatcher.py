@@ -16,11 +16,12 @@ from aria_plugin.orchestration.output_validator import StructuredOutputValidator
 from aria_plugin.orchestration.prompt_assembler import PromptAssembler
 from aria_plugin.orchestration.workflows.analytics import AnalyticsWorkflow
 from aria_plugin.orchestration.workflows.fact_lookup import FactLookupWorkflow
+from aria_plugin.orchestration.workflows.general_chat import GeneralChatWorkflow
 from aria_plugin.orchestration.workflows.knowledge_qa import KnowledgeQAWorkflow
 from aria_plugin.orchestration.workflows.log_analysis import LogAnalysisWorkflow
+from aria_plugin.orchestration.workflows.nl_query import NLQueryWorkflow
 from aria_plugin.orchestration.workflows.recommendation import RecommendationWorkflow
 from aria_plugin.orchestration.workflows.run_investigation import RunInvestigationWorkflow
-from aria_plugin.orchestration.workflows.nl_query import NLQueryWorkflow
 from aria_plugin.orchestration.workflows.safe_action import SafeActionWorkflow
 
 
@@ -43,21 +44,28 @@ class WorkflowDispatcher:
         page_context = request.page_context
         history = self._ctx.session_store.get_history(request.session_id)
 
-        intent = await self._intent_router.classify(
+        routing = await self._intent_router.classify(
             request.message,
             page_context.model_dump() if page_context else {},
         )
-        log.info("[dispatcher] intent=%s session=%s", intent, request.session_id)
+        log.info(
+            "[dispatcher] intent=%s routing_source=%s confidence=%.2f session=%s",
+            routing.intent, routing.routing_source, routing.confidence, request.session_id,
+        )
 
-        response = await self._run_workflow(intent, request, history, user_permissions or [])
+        response = await self._run_workflow(routing.intent, request, history, user_permissions or [])
 
         elapsed_ms = (time.monotonic() - start) * 1000
-        log.info("[dispatcher] done intent=%s latency=%.0fms response_type=%s",
-                 intent, elapsed_ms, response.response_type)
+        log.info(
+            "[dispatcher] done intent=%s routing_source=%s latency=%.0fms response_type=%s",
+            routing.intent, routing.routing_source, elapsed_ms, response.response_type,
+        )
 
         if self._ctx.settings.dev_mode:
             response.debug_metadata = DebugMetadata(
-                intent=intent,
+                intent=routing.intent,
+                routing_source=routing.routing_source,
+                routing_confidence=routing.confidence,
                 latency_ms=elapsed_ms,
             )
 
@@ -73,8 +81,10 @@ class WorkflowDispatcher:
             dag_id=page_context.dag_id if page_context else None,
             dag_run_id=page_context.dag_run_id if page_context else None,
             task_id=page_context.task_id if page_context else None,
-            intent=intent,
+            intent=routing.intent,
             confidence=str(response.confidence),
+            routing_source=routing.routing_source,
+            routing_confidence=routing.confidence,
             latency_ms=elapsed_ms,
         )
         await self._ctx.audit_service.log_request(record)
@@ -101,6 +111,10 @@ class WorkflowDispatcher:
             confidence_scorer=self._confidence_scorer,
             model=effective_model,
         )
+
+        if intent == "general_chat":
+            wf = GeneralChatWorkflow(**wf_args)
+            return await wf.execute(msg, pc, sid, hist)
 
         if intent == "run_investigation":
             wf = RunInvestigationWorkflow(

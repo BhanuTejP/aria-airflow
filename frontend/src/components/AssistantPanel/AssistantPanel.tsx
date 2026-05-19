@@ -18,7 +18,7 @@ export function AssistantPanel({ initialOpen = true }: AssistantPanelProps) {
   const [open, setOpen] = useState(initialOpen);
   const [fullscreen, setFullscreen] = useState(false);
   const [selectedModel, setSelectedModel] = useState('');
-  const [theme, toggleTheme] = useTheme();
+  useTheme();
   const pageContext = usePageContext();
   const { messages, isLoading, error, sessionId, sendMessage, confirmPendingAction, reset } =
     useAssistant(pageContext);
@@ -61,14 +61,7 @@ export function AssistantPanel({ initialOpen = true }: AssistantPanelProps) {
               >
                 {fullscreen ? '⤡' : '⤢'}
               </button>
-              <button
-                onClick={toggleTheme}
-                className="assistant-panel__theme"
-                title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-              >
-                {theme === 'dark' ? '☀' : '☽'}
-              </button>
-              <button onClick={reset} className="assistant-panel__reset" title="Reset conversation">
+<button onClick={reset} className="assistant-panel__reset" title="Reset conversation">
                 ↺
               </button>
               <button

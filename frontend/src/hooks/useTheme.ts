@@ -18,26 +18,15 @@ function detectAirflowTheme(): Theme {
   return 'light';
 }
 
-const STORAGE_KEY = 'aria-theme';
+export function useTheme(): Theme {
+  const [theme, setTheme] = useState<Theme>(detectAirflowTheme);
 
-export function useTheme(): [Theme, () => void] {
-  const [theme, setTheme] = useState<Theme>(() => {
-    const stored = localStorage.getItem(STORAGE_KEY) as Theme | null;
-    return stored ?? detectAirflowTheme();
-  });
-
-  // Write data-plugin-theme onto <html> whenever theme changes
   useEffect(() => {
     document.documentElement.setAttribute('data-plugin-theme', theme);
   }, [theme]);
 
-  // Keep in sync with Airflow's theme toggle (unless user has overridden manually)
   useEffect(() => {
-    const sync = () => {
-      if (!localStorage.getItem(STORAGE_KEY)) {
-        setTheme(detectAirflowTheme());
-      }
-    };
+    const sync = () => setTheme(detectAirflowTheme());
 
     const observer = new MutationObserver(sync);
     observer.observe(document.documentElement, {
@@ -54,13 +43,5 @@ export function useTheme(): [Theme, () => void] {
     };
   }, []);
 
-  const toggle = () => {
-    setTheme((prev) => {
-      const next: Theme = prev === 'light' ? 'dark' : 'light';
-      localStorage.setItem(STORAGE_KEY, next);
-      return next;
-    });
-  };
-
-  return [theme, toggle];
+  return theme;
 }

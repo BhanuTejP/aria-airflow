@@ -5,7 +5,7 @@ export function createStreamingChat(
   onDone: () => void,
   onError: (err: Error) => void,
 ): () => void {
-  const url = new URL('/aria/v1/chat/stream', window.location.origin);
+  const url = new URL('/aria/api/v1/chat/stream', window.location.origin);
   url.searchParams.set('message', message);
   url.searchParams.set('session_id', sessionId);
 

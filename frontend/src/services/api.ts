@@ -3,7 +3,7 @@ import type { PageContext } from '../types/context';
 import type { ActionConfirmRequest, ActionResult } from '../types/actions';
 import type { ModelListResponse } from '../types/models';
 
-const BASE = '/aria/v1';
+const BASE = '/aria/api/v1';
 
 async function post<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {

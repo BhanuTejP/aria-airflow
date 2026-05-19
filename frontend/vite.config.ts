@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
-  base: '/aria/ui/',
+  base: '/aria/',
   build: {
     outDir: '../backend/aria_plugin/static',
     emptyOutDir: true,

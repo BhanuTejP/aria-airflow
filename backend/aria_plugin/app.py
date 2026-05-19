@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from aria_plugin.config import get_settings
@@ -25,8 +26,8 @@ def create_app() -> FastAPI:
         title="ARIA",
         version="1.0.0",
         lifespan=lifespan,
-        docs_url="/assistant/docs",
-        openapi_url="/assistant/openapi.json",
+        docs_url="/docs",
+        openapi_url="/openapi.json",
     )
     app.add_middleware(
         CORSMiddleware,
@@ -41,6 +42,12 @@ def create_app() -> FastAPI:
 
     static_dir = Path(__file__).parent / "static"
     if static_dir.exists():
-        app.mount("/ui", StaticFiles(directory=str(static_dir), html=True), name="ui")
+        @app.get("/", include_in_schema=False)
+        async def serve_ui() -> FileResponse:
+            return FileResponse(str(static_dir / "index.html"))
+
+        assets_dir = static_dir / "assets"
+        if assets_dir.exists():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
     return app

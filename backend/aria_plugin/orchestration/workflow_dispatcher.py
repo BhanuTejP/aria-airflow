@@ -61,16 +61,18 @@ class WorkflowDispatcher:
                 resolved.dag_id,
             )
 
+        effective_model = request.model or self._ctx.llm_service._effective_default_model()
         routing = await self._intent_router.classify(
             request.message,
             enriched.model_dump(),
+            model=effective_model,
         )
         log.info(
             "[dispatcher] intent=%s routing_source=%s confidence=%.2f session=%s",
             routing.intent, routing.routing_source, routing.confidence, request.session_id,
         )
 
-        response = await self._run_workflow(routing.intent, request, enriched, history, user_permissions or [])
+        response = await self._run_workflow(routing.intent, request, enriched, history, user_permissions or [], effective_model)
 
         elapsed_ms = (time.monotonic() - start) * 1000
         log.info(
@@ -117,13 +119,13 @@ class WorkflowDispatcher:
         page_context: PageContext,
         history: list[dict],
         user_permissions: list[str],
+        effective_model: str = "",
     ) -> BaseAssistantResponse:
         ctx = self._ctx
         pc = page_context
         msg = request.message
         sid = request.session_id
         hist = history
-        effective_model = request.model or ctx.llm_service._effective_default_model()
         wf_args = dict(
             llm_service=ctx.llm_service,
             prompt_assembler=self._prompt_assembler,

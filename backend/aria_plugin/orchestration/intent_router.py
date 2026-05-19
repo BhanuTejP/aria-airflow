@@ -49,7 +49,7 @@ class IntentRouter:
         self._settings = settings
         self._llm = llm_service
 
-    async def classify(self, message: str, page_context: dict[str, Any]) -> RoutingResult:
+    async def classify(self, message: str, page_context: dict[str, Any], model: str = "") -> RoutingResult:
         msg_stripped = message.strip()
         msg_lower = msg_stripped.lower()
         tokens = set(re.sub(r"[^a-z\s]", "", msg_lower).split())
@@ -107,7 +107,7 @@ class IntentRouter:
         )
         if has_llm:
             try:
-                classification = await self._llm.route_intent(message, page_context)
+                classification = await self._llm.route_intent(message, page_context, model=model)
                 intent = classification.intent
                 confidence = classification.confidence
 

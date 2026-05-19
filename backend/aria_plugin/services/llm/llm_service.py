@@ -62,19 +62,20 @@ class LLMService:
         return self._settings.llm_default_model
 
     async def route_intent(
-        self, message: str, page_context: dict[str, Any]
+        self, message: str, page_context: dict[str, Any], model: str = ""
     ) -> IntentClassification:
         if self._adapter is not None:
             try:
-                return await self._llm_classify_intent(message, page_context)
+                return await self._llm_classify_intent(message, page_context, model=model)
             except Exception as exc:
                 log.warning("[llm] route_intent LLM call failed: %s", exc)
         return IntentClassification(intent=_DEFAULT_INTENT, confidence=1.0)
 
     async def _llm_classify_intent(
-        self, message: str, page_context: dict[str, Any]
+        self, message: str, page_context: dict[str, Any], model: str = ""
     ) -> IntentClassification:
         self._require_adapter()
+        effective_model = model or self._effective_default_model()
         allowed = ", ".join(sorted(_VALID_INTENTS))
         prompt = PromptPayload(
             system=(
@@ -89,7 +90,7 @@ class LLMService:
             ],
         )
         response = await self._adapter.complete(
-            prompt, model=self._effective_default_model(), max_tokens=40
+            prompt, model=effective_model, max_tokens=40
         )
         parsed = self._parse_json_response(response.content)
         intent = str(parsed.get("intent", _DEFAULT_INTENT)).strip().lower()

@@ -1,43 +1,20 @@
-import type { PageType } from '../../types/context';
-
 interface QuickAction {
   label: string;
   message: string;
 }
 
-const ACTIONS: Record<PageType, QuickAction[]> = {
-  nav: [
-    { label: 'Show unstable DAGs', message: 'Which DAGs are most unstable in the last 14 days?' },
-    { label: 'Top failing tasks', message: 'Which tasks fail most frequently?' },
-  ],
-  dag: [
-    { label: 'Explain DAG', message: 'What does this DAG do?' },
-    { label: 'Frequent failures', message: 'Show common failure patterns for this DAG' },
-    { label: 'Recommend next step', message: 'What should I do next?' },
-  ],
-  dag_run: [
-    { label: 'Explain failure', message: 'Why did this DAG run fail?' },
-    { label: 'Compare with last success', message: 'What changed from the last successful run?' },
-    { label: 'Recommend recovery', message: 'What is the safest recovery path?' },
-  ],
-  task: [
-    { label: 'Summarize logs', message: 'Summarize the logs for this task' },
-    { label: 'Classify error', message: 'What error is in this task log?' },
-  ],
-  task_instance: [
-    { label: 'Summarize logs', message: 'Summarize the logs for this task instance' },
-    { label: 'Retry task', message: 'Retry this failed task' },
-  ],
-};
+const ACTIONS: QuickAction[] = [
+  { label: 'Show unstable DAGs', message: 'Which DAGs are most unstable in the last 14 days?' },
+  { label: 'Top failing tasks', message: 'Which tasks fail most frequently?' },
+  { label: 'Recent failures', message: 'Show me DAG runs that failed in the last 24 hours' },
+  { label: 'Long-running tasks', message: 'Which tasks are taking longer than usual?' },
+];
 
 interface Props {
-  pageType: PageType;
   onAction: (message: string) => void;
 }
 
-export function QuickActionsBar({ pageType, onAction }: Props) {
-  const actions = ACTIONS[pageType] ?? [];
-  if (!actions.length) return null;
+export function QuickActionsBar({ onAction }: Props) {
   return (
     <div
       style={{
@@ -48,7 +25,7 @@ export function QuickActionsBar({ pageType, onAction }: Props) {
         borderBottom: '1px solid var(--color-border)',
       }}
     >
-      {actions.map((a) => (
+      {ACTIONS.map((a) => (
         <button
           key={a.label}
           onClick={() => onAction(a.message)}

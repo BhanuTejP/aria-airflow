@@ -41,13 +41,10 @@ class WorkflowDispatcher:
         user_permissions: list[str] | None = None,
     ) -> BaseAssistantResponse:
         start = time.monotonic()
-        page_context = request.page_context
         history = self._ctx.session_store.get_history(request.session_id)
         log.debug("[dispatcher] session=%s history_length=%d", request.session_id, len(history))
 
-        # Resolve entities from message text + page context before routing so that
-        # both the dag_id guard in the router and the workflows receive enriched context.
-        resolved = self._context_resolver.resolve(page_context, request.message)
+        resolved = self._context_resolver.resolve(None, request.message)
         enriched = PageContext(
             page_type=resolved.page_type,
             dag_id=resolved.dag_id,
@@ -56,7 +53,7 @@ class WorkflowDispatcher:
             try_number=resolved.try_number,
             map_index=resolved.map_index,
         )
-        if resolved.dag_id and not (page_context and page_context.dag_id):
+        if resolved.dag_id:
             log.info(
                 "[dispatcher] entity_extraction dag_id=%r extracted from message",
                 resolved.dag_id,

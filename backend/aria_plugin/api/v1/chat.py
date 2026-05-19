@@ -23,9 +23,8 @@ async def chat(
     is_new_session = not ctx.session_store.get_history(request.session_id)
     if is_new_session:
         log.info("[chat] ── NEW SESSION ── user=%s session=%s", user_id, request.session_id)
-    log.info("[chat] user=%s session=%s message=%r model=%s page=%s",
-             user_id, request.session_id, request.message, request.model,
-             request.page_context.page_type if request.page_context else "none")
+    log.info("[chat] user=%s session=%s message=%r model=%s",
+             user_id, request.session_id, request.message, request.model)
     perms = await ctx.airflow_adapter.get_user_permissions(user_token)
     dispatcher = WorkflowDispatcher(ctx=ctx)
     response = await dispatcher.dispatch(request, user_id=user_id, user_permissions=perms)

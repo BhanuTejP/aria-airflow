@@ -1,7 +1,6 @@
 import { useReducer, useCallback } from 'react';
 import { sendChat, confirmAction } from '../services/api';
 import type { AssistantResponse } from '../types/responses';
-import type { PageContext } from '../types/context';
 import type { ActionConfirmRequest } from '../types/actions';
 
 export interface Message {
@@ -67,7 +66,7 @@ function generateSessionId(): string {
   return `sess_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
-export function useAssistant(pageContext: PageContext) {
+export function useAssistant() {
   const [state, dispatch] = useReducer(reducer, {
     messages: [],
     isLoading: false,
@@ -80,7 +79,7 @@ export function useAssistant(pageContext: PageContext) {
       dispatch({ type: 'ADD_USER_MSG', text });
       dispatch({ type: 'SET_LOADING', value: true });
       try {
-        const response = await sendChat(text, state.sessionId, pageContext, model);
+        const response = await sendChat(text, state.sessionId, model);
         dispatch({ type: 'ADD_ASSISTANT_MSG', response });
       } catch (err) {
         dispatch({
@@ -89,7 +88,7 @@ export function useAssistant(pageContext: PageContext) {
         });
       }
     },
-    [state.sessionId, pageContext],
+    [state.sessionId],
   );
 
   const confirmPendingAction = useCallback(

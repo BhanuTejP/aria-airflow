@@ -9,11 +9,10 @@ from aria_plugin.models.requests import ChatRequest, PageContext
 
 def test_chat_request_defaults():
     req = ChatRequest(message="Why did my DAG fail?", session_id="abc")
-    assert req.page_context is None
     assert req.stream is False
 
 
-def test_page_context_parsing():
+def test_page_context_model():
     ctx = PageContext(page_type="dag_run", dag_id="etl_dag", dag_run_id="manual__2026")
     assert ctx.dag_id == "etl_dag"
 

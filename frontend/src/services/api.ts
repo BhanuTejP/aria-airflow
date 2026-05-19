@@ -1,5 +1,4 @@
 import type { AssistantResponse } from '../types/responses';
-import type { PageContext } from '../types/context';
 import type { ActionConfirmRequest, ActionResult } from '../types/actions';
 import type { ModelListResponse } from '../types/models';
 
@@ -30,30 +29,17 @@ async function get<T>(path: string, params?: Record<string, string>): Promise<T>
 export async function sendChat(
   message: string,
   sessionId: string,
-  pageContext: PageContext,
   model?: string,
 ): Promise<AssistantResponse> {
   return post<AssistantResponse>('/chat', {
     message,
     session_id: sessionId,
-    page_context: pageContext,
     ...(model ? { model } : {}),
   });
 }
 
 export async function getHealth(): Promise<{ status: string }> {
   return get('/health');
-}
-
-export async function getContext(params: Partial<PageContext>): Promise<unknown> {
-  return get(
-    '/context',
-    Object.fromEntries(
-      Object.entries(params)
-        .filter(([, v]) => v != null)
-        .map(([k, v]) => [k, String(v)]),
-    ),
-  );
 }
 
 export async function confirmAction(req: ActionConfirmRequest): Promise<ActionResult> {

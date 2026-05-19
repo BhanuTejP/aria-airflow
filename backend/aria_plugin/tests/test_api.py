@@ -71,17 +71,6 @@ async def test_chat_dispatches_and_returns_response(fake_ctx):
 
 
 @pytest.mark.asyncio
-async def test_context_endpoint_no_dag_id(fake_ctx):
-    app = _make_app(fake_ctx)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.get("/context", params={"page_type": "nav"})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["page_context"]["page_type"] == "nav"
-    assert body["page_context"]["dag_id"] is None
-
-
-@pytest.mark.asyncio
 async def test_analytics_failure_rate_returns_results(fake_ctx):
     stat = DagRunStats(
         dag_id="dag_a",

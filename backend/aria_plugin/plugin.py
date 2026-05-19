@@ -3,6 +3,7 @@ Airflow 3.x plugin registration.
 
 The FastAPI app is mounted at /aria via fastapi_apps.
 The React UI is served from /aria/ui.
+The nav item is registered via external_views.
 """
 from __future__ import annotations
 
@@ -15,13 +16,15 @@ _app = create_app()
 class AriaPlugin(AirflowPlugin):
     name = "aria"
 
-    external_view_package = {
-        "name": "ARIA",
-        "category": "Custom Menu",
-        "href": "aria/",
-        "url_route": "aria",
-        "destination": "nav",
-    }
+    external_views = [
+        {
+            "name": "ARIA",
+            "category": "Custom Menu",
+            "href": "aria/",
+            "url_route": "aria",
+            "destination": "nav",
+        }
+    ]
 
     fastapi_apps = [
         {

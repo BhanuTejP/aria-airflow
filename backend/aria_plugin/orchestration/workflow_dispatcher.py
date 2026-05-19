@@ -88,7 +88,9 @@ class WorkflowDispatcher:
 
         self._ctx.session_store.append_exchange(
             request.session_id,
-            {"user": request.message, "assistant": response.summary},
+            # summary is empty for conversational responses (general_chat, nl_query fallback);
+            # fall back to answer so follow-up messages have actual context to reason from.
+            {"user": request.message, "assistant": response.summary or response.answer},
         )
 
         record = AuditRecord(

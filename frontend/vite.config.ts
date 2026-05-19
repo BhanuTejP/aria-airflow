@@ -3,14 +3,14 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
-  base: '/assistant/ui/',
+  base: '/aria/ui/',
   build: {
     outDir: '../backend/aria_plugin/static',
     emptyOutDir: true,
   },
   server: {
     proxy: {
-      '/assistant': 'http://localhost:8080',
+      '/aria': 'http://localhost:8080',
     },
   },
   test: {

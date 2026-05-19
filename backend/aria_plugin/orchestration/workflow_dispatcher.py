@@ -64,6 +64,7 @@ class WorkflowDispatcher:
             request.message,
             enriched.model_dump(),
             model=effective_model,
+            history=history,
         )
         log.info(
             "[dispatcher] intent=%s routing_source=%s confidence=%.2f session=%s",

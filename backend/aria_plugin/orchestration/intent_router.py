@@ -17,6 +17,13 @@ _GREETING_WORDS = {
     "there", "all",
 }
 
+# Referential pronouns/demonstratives that only make sense as follow-ups to a prior
+# data query ("what are those", "show them", "list the rest"). Short messages
+# containing any of these are routed directly to nl_query so the SQL generator
+# can resolve the reference from conversation history.
+_FOLLOWUP_REFS = {"those", "them", "these", "they", "rest", "remaining", "others"}
+_FOLLOWUP_MAX_TOKENS = 6
+
 
 _KEYWORD_INTENTS: list[tuple[list[str], str]] = [
     # "retry the" avoids false positive on "retry policy" (a knowledge_qa question)
@@ -49,7 +56,7 @@ class IntentRouter:
         self._settings = settings
         self._llm = llm_service
 
-    async def classify(self, message: str, page_context: dict[str, Any], model: str = "") -> RoutingResult:
+    async def classify(self, message: str, page_context: dict[str, Any], model: str = "", history: list[dict] | None = None) -> RoutingResult:
         msg_stripped = message.strip()
         msg_lower = msg_stripped.lower()
         tokens = set(re.sub(r"[^a-z\s]", "", msg_lower).split())
@@ -61,6 +68,15 @@ class IntentRouter:
         if is_pure_greeting:
             log.info("[intent_router] routing_source=greeting_rule intent=general_chat message=%r", msg_stripped[:60])
             return RoutingResult(intent="general_chat", routing_source="greeting_rule")
+
+        # 1b — Follow-up referential rule: short messages with pronouns/demonstratives
+        #      ("what are those", "show them", "list the rest") only make sense as
+        #      follow-ups to a prior data query — route to nl_query so the SQL generator
+        #      can resolve the reference from conversation history.
+        is_data_followup = len(tokens) <= _FOLLOWUP_MAX_TOKENS and bool(tokens & _FOLLOWUP_REFS)
+        if is_data_followup:
+            log.info("[intent_router] routing_source=followup_rule intent=nl_query message=%r", msg_stripped[:60])
+            return RoutingResult(intent="nl_query", routing_source="followup_rule")
 
         # 2 — Keyword rules (deterministic, O(n) keywords)
         for keywords, intent in _KEYWORD_INTENTS:
@@ -107,7 +123,7 @@ class IntentRouter:
         )
         if has_llm:
             try:
-                classification = await self._llm.route_intent(message, page_context, model=model)
+                classification = await self._llm.route_intent(message, page_context, model=model, history=history)
                 intent = classification.intent
                 confidence = classification.confidence
 

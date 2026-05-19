@@ -62,21 +62,28 @@ class LLMService:
         return self._settings.llm_default_model
 
     async def route_intent(
-        self, message: str, page_context: dict[str, Any], model: str = ""
+        self, message: str, page_context: dict[str, Any], model: str = "", history: list[dict] | None = None
     ) -> IntentClassification:
         if self._adapter is not None:
             try:
-                return await self._llm_classify_intent(message, page_context, model=model)
+                return await self._llm_classify_intent(message, page_context, model=model, history=history)
             except Exception as exc:
                 log.warning("[llm] route_intent LLM call failed: %s", exc)
         return IntentClassification(intent=_DEFAULT_INTENT, confidence=1.0)
 
     async def _llm_classify_intent(
-        self, message: str, page_context: dict[str, Any], model: str = ""
+        self, message: str, page_context: dict[str, Any], model: str = "", history: list[dict] | None = None
     ) -> IntentClassification:
         self._require_adapter()
         effective_model = model or self._effective_default_model()
         allowed = ", ".join(sorted(_VALID_INTENTS))
+        history_block = ""
+        if history:
+            lines = "\n".join(
+                f"Human: {h.get('user', '')}\nAria: {h.get('assistant', '')}"
+                for h in history[-2:]
+            )
+            history_block = f"\n\nRecent conversation:\n{lines}"
         prompt = PromptPayload(
             system=(
                 f"You classify Airflow assistant queries. Allowed intents: {allowed}.\n"
@@ -86,7 +93,7 @@ class LLMService:
                 'Reply with JSON only: {"intent": "<label>", "confidence": <0.0-1.0>}'
             ),
             messages=[
-                {"role": "user", "content": f"Context: {json.dumps(page_context)}\nQuery: {message}"}
+                {"role": "user", "content": f"Context: {json.dumps(page_context)}{history_block}\nQuery: {message}"}
             ],
         )
         response = await self._adapter.complete(

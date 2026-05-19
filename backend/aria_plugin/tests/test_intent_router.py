@@ -113,6 +113,14 @@ async def test_default_routing_source(router):
     assert result.intent == "nl_query"
 
 
+async def test_followup_referential_routes_to_nl_query(router):
+    # Short messages with referential pronouns are follow-ups to prior data queries
+    for msg in ("what are those", "show them", "list the rest", "what about the remaining ones"):
+        result = await router.classify(msg, {})
+        assert result.intent == "nl_query", f"Expected nl_query for {msg!r}, got {result.intent}"
+        assert result.routing_source == "followup_rule"
+
+
 # --- dag_id guard ---
 
 async def test_dag_requiring_intent_without_dag_id_falls_back(router):

@@ -150,8 +150,11 @@ Rules:
 - For "this week" use: start_date >= date('now', '-7 days')
 - For "this month" use: start_date >= date('now', '-30 days')
 - Duration in seconds: (julianday(end_date) - julianday(start_date)) * 86400
-- Add LIMIT 50 only for list/detail queries (e.g. showing rows of DAG IDs, task instances).
-  Do NOT add LIMIT for aggregate queries using COUNT, SUM, AVG, MAX, MIN — these return one row.
+- LIMIT rules:
+  * No GROUP BY, only aggregates (COUNT/SUM/AVG/MAX/MIN with no GROUP BY): NO LIMIT — returns exactly one row.
+  * GROUP BY queries (one row per group) or plain list queries: add LIMIT 50.
+  * Example with no LIMIT: SELECT COUNT(*) AS total FROM dag
+  * Example with LIMIT 50: SELECT dag_id, COUNT(*) AS runs FROM dag_run GROUP BY dag_id ORDER BY runs DESC LIMIT 50
 - If the question refers to a specific dag_id mentioned in conversation history, use it in the WHERE clause.
 - For count/summary questions, include a breakdown rather than a single number. Example for "dags count":
     SELECT COUNT(*) AS total,

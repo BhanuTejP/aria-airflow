@@ -43,33 +43,42 @@ class NLQueryWorkflow(BaseWorkflow):
         completed: list[str] = []
         sql = ""
         try:
-            # Step 1: LLM decides whether this needs a DB query
-            cls_system, cls_user = qe.build_needs_sql_prompt(message, history)
-            needs_sql_raw = await self._llm.call_raw(
-                system=cls_system,
-                user_message=cls_user,
+            # Always try to generate SQL — nl_query is a data intent by definition.
+            # Concept questions ("what is a dag") naturally fail SQL extraction
+            # and fall through to the conversational path below.
+            system, user_msg = qe.build_sql_prompt(message, history)
+            raw_sql = await self._llm.call_raw(
+                system=system,
+                user_message=user_msg,
                 model=self._model,
-                max_tokens=5,
+                max_tokens=512,
             )
-            needs_sql = needs_sql_raw.strip().upper().startswith("YES")
-            log.info("[nl_query] needs_sql=%s for message=%r", needs_sql, message)
-            completed.append("sql_classification")
+            completed.append("sql_generation")
+            sql = qe.extract_sql(raw_sql)
+            log.info("[nl_query] sql_extraction=%s raw=%r", "ok" if sql else "failed", raw_sql[:120])
 
-            if not needs_sql:
-                # Conversational question — explain concepts or ask for clarification.
-                log.info("[nl_query] no SQL needed, answering conversationally")
+            if sql is None:
+                # SQL extraction failed — genuine concept question or too-vague follow-up.
+                # Answer conversationally, using history so follow-ups like "provide all"
+                # are resolved in context rather than asking again.
+                log.info("[nl_query] no valid SQL, answering conversationally")
+                history_block = ""
+                if history:
+                    lines = "\n".join(
+                        f"User: {h.get('user', '')}\nAssistant: {h.get('assistant', '')}"
+                        for h in history[-4:]
+                    )
+                    history_block = f"Recent conversation:\n{lines}\n\n"
                 raw_answer = await self._llm.call_raw(
                     system=(
-                        "You are Aria, an Apache Airflow assistant. Answer the user's question clearly "
-                        "and concisely.\n"
-                        "If the question is vague or could mean multiple things, ask one focused "
-                        "clarifying question rather than guessing.\n"
-                        "For example, 'dags count' could mean all DAGs, active only, failed, paused, "
-                        "etc. — ask which they want.\n"
-                        "If they ask for a link to a specific DAG, respond with: "
-                        "http://localhost:8080/dags/<dag_id>/grid"
+                        "You are Aria, an Apache Airflow assistant. Answer the user's question "
+                        "clearly and concisely, using the conversation history for context.\n"
+                        "If the user's message is a short follow-up ('provide all', 'yes', 'all of them'), "
+                        "infer what they want from the conversation history and answer directly.\n"
+                        "For concept questions ('what is a dag', 'what does paused mean'), explain directly.\n"
+                        "Only ask a clarifying question if the intent is truly ambiguous even with history."
                     ),
-                    user_message=message,
+                    user_message=f"{history_block}User: {message}",
                     model=self._model,
                     max_tokens=512,
                 )
@@ -82,37 +91,9 @@ class NLQueryWorkflow(BaseWorkflow):
                     follow_up_questions=[],
                 )
 
-            # Step 2: LLM generates SQL
-            system, user_msg = qe.build_sql_prompt(message, history)
-            raw_sql = await self._llm.call_raw(
-                system=system,
-                user_message=user_msg,
-                model=self._model,
-                max_tokens=512,
-            )
-            completed.append("sql_generation")
-            sql = qe.extract_sql(raw_sql)
-
-            if sql is None:
-                log.warning("[nl_query] SQL extraction failed for needs_sql=True, raw=%r", raw_sql[:200])
-                return FactAnswerResponse(
-                    summary="",
-                    answer=(
-                        "I understood this as a data question but couldn't generate a valid query. "
-                        "Could you rephrase it more specifically? For example:\n"
-                        "- 'How many active DAGs are there?'\n"
-                        "- 'Show DAGs that failed today'\n"
-                        "- 'Count of running task instances right now'"
-                    ),
-                    confidence=ConfidenceLevel.LOW,
-                    evidence=[],
-                    entities=[],
-                    follow_up_questions=["How many active DAGs are there?", "Which DAGs failed today?"],
-                )
-
             log.info("[nl_query] generated SQL: %s", sql)
 
-            # Step 2: Execute SQL directly against Airflow DB (sync → async)
+            # Execute SQL directly against Airflow DB (sync → async)
             loop = asyncio.get_event_loop()
             rows = await loop.run_in_executor(None, partial(qe.execute_sql, sql))
             completed.append("db_query")
@@ -125,7 +106,7 @@ class NLQueryWorkflow(BaseWorkflow):
                 )
             ]
 
-            # Step 3: LLM formats results into human-readable answer
+            # LLM formats results into human-readable answer
             fmt_system, fmt_user = qe.build_format_prompt(message, sql, rows)
             raw_answer = await self._llm.call_raw(
                 system=fmt_system,
@@ -158,7 +139,10 @@ class NLQueryWorkflow(BaseWorkflow):
                 failed_step="sql_generation",
             )
         except Exception as exc:
-            log.error("[nl_query] failed at step=%s sql=%r error=%s", completed[-1] if completed else "sql_generation", sql, exc, exc_info=True)
+            log.error(
+                "[nl_query] failed at step=%s sql=%r error=%s",
+                completed[-1] if completed else "sql_generation", sql, exc, exc_info=True,
+            )
             return PartialResponse(
                 summary="Query failed",
                 answer=f"SQL: {sql}\n\nError: {exc}",

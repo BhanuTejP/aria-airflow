@@ -152,6 +152,13 @@ Rules:
 - Duration in seconds: (julianday(end_date) - julianday(start_date)) * 86400
 - Always add LIMIT (default 50) unless counting.
 - If the question refers to a specific dag_id mentioned in conversation history, use it directly in the WHERE clause.
+- For count/summary questions without a specific filter, include a useful breakdown. Example: for "dags count" or "how many dags":
+    SELECT COUNT(*) AS total,
+           SUM(CASE WHEN is_paused=0 THEN 1 ELSE 0 END) AS active,
+           SUM(CASE WHEN is_paused=1 THEN 1 ELSE 0 END) AS paused,
+           SUM(CASE WHEN has_import_errors=1 THEN 1 ELSE 0 END) AS with_errors
+    FROM dag
+- For follow-up messages like "provide all", "all of them", "yes", resolve what was asked in the conversation history and generate the appropriate query.
 - Always generate a SQL query. Never return NOT_A_QUERY or any explanation.
 - Return ONLY the SQL query. No explanation, no markdown, no code fences.
 """.strip()

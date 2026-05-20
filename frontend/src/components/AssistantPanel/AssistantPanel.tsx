@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect } from 'react';
 import { useAssistant } from '../../hooks/useAssistant';
 import { useModels } from '../../hooks/useModels';
 import { useTheme } from '../../hooks/useTheme';
-import { QuickActionsBar } from '../QuickActionsBar/QuickActionsBar';
+import { QuickActionsPanel } from '../QuickActionsPanel/QuickActionsPanel';
 import { ConversationHistory } from '../ConversationHistory/ConversationHistory';
 import { InputBar } from '../InputBar/InputBar';
 import { ConnectionStatus } from '../ConnectionStatus/ConnectionStatus';
@@ -40,14 +40,17 @@ export function AssistantPanel() {
         </div>
       </div>
       <div className="assistant-panel__body">
-        <QuickActionsBar onAction={handleSend} />
         {error && <div className="assistant-panel__error">{error}</div>}
-        <ConversationHistory
-          messages={messages}
-          sessionId={sessionId}
-          onFollowUp={handleSend}
-          onConfirmAction={handleConfirm}
-        />
+        {messages.length === 0 ? (
+          <QuickActionsPanel onAction={handleSend} />
+        ) : (
+          <ConversationHistory
+            messages={messages}
+            sessionId={sessionId}
+            onFollowUp={handleSend}
+            onConfirmAction={handleConfirm}
+          />
+        )}
         <InputBar
           onSend={handleSend}
           isLoading={isLoading}

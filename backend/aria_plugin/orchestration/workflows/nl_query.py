@@ -116,7 +116,7 @@ class NLQueryWorkflow(BaseWorkflow):
                 system=fmt_system,
                 user_message=fmt_user,
                 model=self._model,
-                max_tokens=512,
+                max_tokens=1024,
             )
             completed.append("formatting")
             log.info("[nl_query] llm answer: %s", raw_answer[:500])

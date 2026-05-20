@@ -26,14 +26,29 @@ _FOLLOWUP_MAX_TOKENS = 6
 
 
 _KEYWORD_INTENTS: list[tuple[list[str], str]] = [
-    # "retry the" avoids false positive on "retry policy" (a knowledge_qa question)
-    (["retry the", "rerun", "trigger", "clear downstream", "restart the dag", "unpause", "pause the"], "safe_action"),
-    (["why did", "root cause", "what caused", "investigate", "debug this run"], "run_investigation"),
-    # "the log" catches "the logs" / "in the log" / "show the log" via substring
-    (["summarize log", "the log", "log error", "stack trace", "log shows"], "log_analysis"),
+    # safe_action: explicit action verbs — ordered before run_investigation so "retry" beats "why"
+    ([
+        "retry the", "retry failed", "retry all", "retry task",
+        "rerun", "trigger the", "trigger dag",
+        "clear downstream", "restart the dag", "unpause", "pause the",
+        "mark success", "mark as success", "skip task", "kill task",
+        "backfill",
+    ], "safe_action"),
+    # run_investigation: why-questions and root-cause phrases
+    ([
+        "why did", "why is", "why are", "why was", "why isn't", "why aren't",
+        "root cause", "what caused", "what's wrong", "what went wrong",
+        "investigate", "debug this run",
+    ], "run_investigation"),
+    # log_analysis: "the log" catches "in the log" / "show the log" / "the logs" via substring
+    ([
+        "summarize log", "the log", "log error", "stack trace",
+        "log shows", "in the log", "show log", "view log",
+    ], "log_analysis"),
     (["frequently", "often fail", "most failures", "failure trend", "over the last", "historically"], "cross_run_analytics"),
     (["policy", "convention", "runbook", "best practice", "how should we"], "knowledge_qa"),
-    (["recommend", "what should i do", "next step", "how do i recover", "recovery path", "safest"], "recommendation"),
+    (["recommend", "what should i do", "next step", "how do i recover",
+      "recovery path", "safest", "how to fix", "how to resolve"], "recommendation"),
 ]
 
 _DEFAULT_INTENT = "nl_query"

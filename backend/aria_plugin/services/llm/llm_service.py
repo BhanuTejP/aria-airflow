@@ -86,10 +86,21 @@ class LLMService:
             history_block = f"\n\nRecent conversation:\n{lines}"
         prompt = PromptPayload(
             system=(
-                f"You classify Airflow assistant queries. Allowed intents: {allowed}.\n"
-                "Use general_chat for greetings, thanks, and non-Airflow chitchat.\n"
-                "Use nl_query for any question about DAG/task data, metrics, states, schedules, or counts.\n"
-                "Use knowledge_qa ONLY for general Airflow concepts or best practices with no specific DAG.\n"
+                f"You classify Apache Airflow assistant queries. Allowed intents: {allowed}.\n\n"
+                "Intent rules (apply the FIRST that matches):\n"
+                "- general_chat: greetings, thanks, chitchat unrelated to Airflow\n"
+                "- safe_action: user wants to PERFORM an action (retry, rerun, trigger, pause, unpause, clear, mark success, backfill)\n"
+                "- run_investigation: WHY a specific DAG/task failed, is stuck, or is not working as expected\n"
+                "- log_analysis: user wants to read, summarize, or interpret task/DAG logs\n"
+                "- cross_run_analytics: trends, rates, or patterns ACROSS multiple runs over time (failure rate, flapping, historically)\n"
+                "- recommendation: user wants advice on what action to take next\n"
+                "- knowledge_qa: general Airflow concepts, best practices, or 'what is X?' with no specific DAG/run in mind\n"
+                "- nl_query: any data question — counts, lists, states, schedules, durations, owners — that can be answered by querying the Airflow DB\n\n"
+                "Key distinctions:\n"
+                "  'show failed DAGs' → nl_query (listing)\n"
+                "  'why did my_dag fail' → run_investigation (root cause)\n"
+                "  'which DAGs fail most often' → cross_run_analytics (trend)\n"
+                "  'what is a sensor' → knowledge_qa (concept)\n"
                 'Reply with JSON only: {"intent": "<label>", "confidence": <0.0-1.0>}'
             ),
             messages=[

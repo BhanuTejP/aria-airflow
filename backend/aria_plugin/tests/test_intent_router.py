@@ -66,10 +66,10 @@ async def test_safe_action_matches_before_run_investigation(router):
 # --- heuristic layer ---
 
 async def test_heuristic_routes_failing_dag_to_run_investigation(router):
-    # "failing" has no exact keyword match ("why did" etc.) but heuristic catches it
+    # "why is" now hits keyword_rule; result is still run_investigation
     result = await router.classify("why is customer_sync failing?", {"dag_id": "customer_sync"})
     assert result.intent == "run_investigation"
-    assert result.routing_source == "heuristic"
+    assert result.routing_source in ("keyword_rule", "heuristic")
 
 
 async def test_heuristic_routes_count_query_to_nl_query(router):
@@ -91,10 +91,10 @@ async def test_heuristic_routes_list_dags_to_nl_query(router):
 
 
 async def test_heuristic_dag_guard_falls_back_when_no_dag_id(router):
-    # run_investigation via heuristic but no dag_id → nl_query
+    # run_investigation keyword matched but no dag_id → falls back to nl_query
     result = await router.classify("why is customer_sync failing?", {})
     assert result.intent == "nl_query"
-    assert result.routing_source == "heuristic"
+    assert result.routing_source in ("keyword_rule", "heuristic")
 
 
 # --- routing_source field ---
@@ -132,3 +132,96 @@ async def test_dag_requiring_intent_without_dag_id_falls_back(router):
 async def test_dag_requiring_intent_with_dag_id_routes_correctly(router):
     result = await router.classify("summarize log for this task", _DAG_CTX)
     assert result.intent == "log_analysis"
+
+
+# --- keyword rule additions ---
+
+async def test_keyword_why_is_routes_to_run_investigation(router):
+    result = await router.classify("why is my dag not running?", _DAG_CTX)
+    assert result.intent == "run_investigation"
+    assert result.routing_source == "keyword_rule"
+
+
+async def test_keyword_what_went_wrong_routes_to_run_investigation(router):
+    result = await router.classify("what went wrong with this run?", _DAG_CTX)
+    assert result.intent == "run_investigation"
+    assert result.routing_source == "keyword_rule"
+
+
+async def test_keyword_retry_failed_routes_to_safe_action(router):
+    result = await router.classify("retry failed tasks now", _DAG_CTX)
+    assert result.intent == "safe_action"
+    assert result.routing_source == "keyword_rule"
+
+
+async def test_keyword_mark_success_routes_to_safe_action(router):
+    result = await router.classify("mark as success for this task", _DAG_CTX)
+    assert result.intent == "safe_action"
+    assert result.routing_source == "keyword_rule"
+
+
+async def test_keyword_how_to_fix_routes_to_recommendation(router):
+    result = await router.classify("how to fix the failing pipeline?", {})
+    assert result.intent == "recommendation"
+    assert result.routing_source == "keyword_rule"
+
+
+async def test_trigger_the_routes_to_safe_action_not_run_investigation(router):
+    # "trigger the" should be safe_action; "what triggered" should NOT fire safe_action
+    result = await router.classify("trigger the etl_dag manually", _DAG_CTX)
+    assert result.intent == "safe_action"
+
+
+# --- heuristic additions ---
+
+async def test_heuristic_show_failed_dags_is_nl_query_not_run_investigation(router):
+    # "fail" removed from run_investigation heuristic — listing queries stay nl_query
+    result = await router.classify("show failed dags from today", {})
+    assert result.intent == "nl_query"
+
+
+async def test_heuristic_why_is_without_dag_id_falls_back(router):
+    # why_is → run_investigation, but no dag_id → nl_query
+    result = await router.classify("why is the dag failing?", {})
+    assert result.intent == "nl_query"
+
+
+async def test_heuristic_what_is_a_dag_is_knowledge_qa(router):
+    result = await router.classify("what is a dag exactly?", {})
+    assert result.intent == "knowledge_qa"
+
+
+async def test_heuristic_what_does_xcoms_is_knowledge_qa(router):
+    result = await router.classify("what does xcoms do in airflow?", {})
+    assert result.intent == "knowledge_qa"
+
+
+async def test_heuristic_success_rate_is_cross_run_analytics(router):
+    result = await router.classify("what is the success rate for dags this month?", {})
+    assert result.intent == "cross_run_analytics"
+
+
+async def test_heuristic_last_week_failures_is_cross_run_analytics(router):
+    # "frequently" + "last week" give cross_run_analytics a clear margin over nl_query
+    result = await router.classify("which dags fail most frequently last week?", {})
+    assert result.intent == "cross_run_analytics"
+
+
+async def test_heuristic_who_owns_is_nl_query(router):
+    result = await router.classify("who owns the etl_daily dag?", {})
+    assert result.intent == "nl_query"
+
+
+async def test_heuristic_next_run_is_nl_query(router):
+    result = await router.classify("when is the next run scheduled?", {})
+    assert result.intent == "nl_query"
+
+
+async def test_heuristic_retry_failed_is_safe_action(router):
+    result = await router.classify("retry all failed tasks", _DAG_CTX)
+    assert result.intent == "safe_action"
+
+
+async def test_heuristic_stuck_dag_is_run_investigation(router):
+    result = await router.classify("why is the pipeline stuck?", _DAG_CTX)
+    assert result.intent == "run_investigation"

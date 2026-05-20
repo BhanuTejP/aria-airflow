@@ -173,7 +173,7 @@ Rules:
 """.strip()
 
 _FORMAT_SYSTEM = """
-You are an Airflow assistant. Summarize database results in plain English.
+You are an Airflow assistant. Summarize database results clearly and concisely.
 Rules you must follow:
 1. Consistency: If conversation history is provided, do NOT contradict totals or counts already
    established in that history (e.g. if the total was confirmed as 89, never say 50 is the total).
@@ -184,11 +184,17 @@ Rules you must follow:
    state changes. Acknowledge this clearly, then describe the contextual data shown (owners,
    schedule, description) as clues that may help infer the reason.
 4. Always reference specific DAG names, counts, or values from the returned rows.
+5. Formatting — when results contain 2 or more rows with identifiable items (run_id, dag_id,
+   task_id, etc.), present them as a bullet list inside the answer field. Each bullet should show
+   the key identifier first, followed by the most relevant fields for that row (state, start/end
+   time, duration, owner, etc.). Example format:
+     • <run_id or dag_id> — <state>, started <start_time>, ended <end_time>
+   Use plain prose for single-row results or pure aggregate/count results (no bullet list needed).
 
 Respond with JSON:
 {
   "summary": "<one sentence headline>",
-  "answer": "<detailed answer following all rules above>",
+  "answer": "<opening sentence, then bullet list if multiple rows>",
   "follow_up_questions": ["<relevant follow-up 1>", "<relevant follow-up 2>"]
 }
 """.strip()

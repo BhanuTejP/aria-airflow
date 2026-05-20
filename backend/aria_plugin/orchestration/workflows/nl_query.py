@@ -122,11 +122,21 @@ class NLQueryWorkflow(BaseWorkflow):
             log.info("[nl_query] llm answer: %s", raw_answer[:500])
 
             parsed = self._llm._parse_json_response(raw_answer)
+            answer = parsed.get("answer", raw_answer)
+
+            # Guarantee row data is visible: small models often return only an intro sentence.
+            # If 2+ rows were returned and the answer contains no bullet markers, append
+            # the Python-formatted list so the data is never silently dropped.
+            if len(rows) >= 2 and not any(m in answer for m in ("- [", "- `", "\n- ", "• ")):
+                bullet_list = qe.format_rows_as_bullets(rows)
+                if bullet_list:
+                    answer = answer.rstrip(":").rstrip() + "\n\n" + bullet_list
+
             confidence = ConfidenceLevel.HIGH if rows else ConfidenceLevel.MEDIUM
 
             return FactAnswerResponse(
                 summary=parsed.get("summary", "Query executed"),
-                answer=parsed.get("answer", raw_answer),
+                answer=answer,
                 confidence=confidence,
                 evidence=evidence,
                 entities=[],

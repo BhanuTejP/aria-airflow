@@ -263,6 +263,57 @@ def execute_sql(sql: str) -> list[dict]:
         return [dict(zip(columns, row)) for row in result.fetchall()]
 
 
+def format_rows_as_bullets(rows: list[dict]) -> str:
+    """
+    Python-side row formatter — produces a markdown bullet list with DAG links.
+    Used as a guaranteed fallback when the LLM omits row data from its answer.
+    """
+    if not rows:
+        return ""
+
+    _FIELD_ORDER = ["run_id", "task_id", "state", "start_date", "end_date", "duration"]
+    lines = []
+
+    for row in rows:
+        dag_id = row.get("dag_id")
+        shown: set[str] = {"dag_id"}
+        parts: list[str] = []
+
+        if dag_id:
+            parts.append(f"[{dag_id}](/dags/{dag_id})")
+
+        for field in _FIELD_ORDER:
+            v = row.get(field)
+            if v is None or field in shown:
+                continue
+            shown.add(field)
+            if field == "run_id":
+                parts.append(f"`{v}`")
+            elif field == "task_id":
+                parts.append(f"task: `{v}`")
+            elif field == "state":
+                parts.append(f"**{v}**")
+            elif field in ("start_date", "end_date"):
+                label = "started" if field == "start_date" else "ended"
+                parts.append(f"{label}: {str(v)[:19]}")
+            elif field == "duration":
+                try:
+                    parts.append(f"{float(v):.1f}s")
+                except (TypeError, ValueError):
+                    parts.append(str(v))
+
+        for k, v in row.items():
+            if k not in shown and v is not None:
+                parts.append(f"{k}: {v}")
+
+        if parts:
+            identifier, *details = parts
+            line = f"- {identifier} — {', '.join(details)}" if details else f"- {identifier}"
+            lines.append(line)
+
+    return "\n".join(lines)
+
+
 def _extract_limit(sql: str) -> int | None:
     """Return the LIMIT value from a SQL query, or None if no LIMIT clause."""
     m = re.search(r"\bLIMIT\s+(\d+)", sql, re.IGNORECASE)

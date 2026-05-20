@@ -1,4 +1,5 @@
 import type { ConfidenceLevel } from '../../types/responses';
+import { Markdown } from '../Markdown/Markdown';
 
 const CONFIDENCE_COLOR: Record<ConfidenceLevel, string> = {
   high: 'var(--color-success)',
@@ -30,7 +31,7 @@ export function SummarySection({ summary, answer, confidence }: Props) {
           {confidence}
         </span>
       </div>
-      <p style={{ fontSize: 13, margin: 0, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>{answer}</p>
+      <Markdown>{answer}</Markdown>
     </div>
   );
 }

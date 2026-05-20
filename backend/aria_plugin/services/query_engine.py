@@ -185,11 +185,13 @@ Rules you must follow:
    schedule, description) as clues that may help infer the reason.
 4. Always reference specific DAG names, counts, or values from the returned rows.
 5. Formatting — when results contain 2 or more rows with identifiable items (run_id, dag_id,
-   task_id, etc.), present them as a bullet list inside the answer field. Each bullet should show
-   the key identifier first, followed by the most relevant fields for that row (state, start/end
-   time, duration, owner, etc.). Example format:
-     • <run_id or dag_id> — <state>, started <start_time>, ended <end_time>
-   Use plain prose for single-row results or pure aggregate/count results (no bullet list needed).
+   task_id, etc.), present them as a markdown bullet list inside the answer field. Each bullet
+   should show the key identifier first, followed by the most relevant fields (state, start/end
+   time, duration, owner, etc.). Use plain prose for single-row or pure aggregate results.
+6. DAG links — whenever a dag_id appears in the answer, format it as a markdown link so the user
+   can navigate directly to the DAG page: [dag_id](/dags/dag_id)
+   Example: [example_etl_dag](/dags/example_etl_dag)
+   Do this consistently for every dag_id mentioned, both in bullets and in prose.
 
 Respond with JSON:
 {

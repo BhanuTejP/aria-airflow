@@ -93,7 +93,14 @@ class LLMService:
                 'Reply with JSON only: {"intent": "<label>", "confidence": <0.0-1.0>}'
             ),
             messages=[
-                {"role": "user", "content": f"Context: {json.dumps(page_context)}{history_block}\nQuery: {message}"}
+                {
+                    "role": "user",
+                    "content": (
+                        (f"Identified entity: dag_id={page_context['dag_id']}\n" if page_context.get("dag_id") else "")
+                        + history_block
+                        + f"\nQuery: {message}"
+                    ),
+                }
             ],
         )
         response = await self._adapter.complete(

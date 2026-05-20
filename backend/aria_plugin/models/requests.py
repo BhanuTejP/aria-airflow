@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 
 
 class PageContext(BaseModel):
-    page_type: str = "nav"  # nav | dag | dag_run | task | task_instance
+    page_type: str = ""  # unused — ARIA runs standalone, not embedded in a page
     dag_id: str | None = None
     dag_run_id: str | None = None
     task_id: str | None = None

@@ -5,6 +5,7 @@ import './InputBar.css';
 
 interface Props {
   onSend: (msg: string) => void;
+  onStop: () => void;
   isLoading: boolean;
   models: ModelOption[];
   defaultModel: string;
@@ -13,7 +14,7 @@ interface Props {
   hasModel: boolean;
 }
 
-export function InputBar({ onSend, isLoading, models, defaultModel, modelsLoading, onModelChange, hasModel }: Props) {
+export function InputBar({ onSend, onStop, isLoading, models, defaultModel, modelsLoading, onModelChange, hasModel }: Props) {
   const [text, setText] = useState('');
 
   const canSend = hasModel && !!text.trim() && !isLoading;
@@ -52,14 +53,24 @@ export function InputBar({ onSend, isLoading, models, defaultModel, modelsLoadin
             onChange={onModelChange}
             dropUp
           />
-          <button
-            className="input-bar__send"
-            onClick={submit}
-            disabled={!canSend}
-            title={!hasModel ? 'Select a model first' : 'Send (Enter)'}
-          >
-            {isLoading ? '…' : '↑'}
-          </button>
+          {isLoading ? (
+            <button
+              className="input-bar__stop"
+              onClick={onStop}
+              title="Stop"
+            >
+              ■
+            </button>
+          ) : (
+            <button
+              className="input-bar__send"
+              onClick={submit}
+              disabled={!canSend}
+              title={!hasModel ? 'Select a model first' : 'Send (Enter)'}
+            >
+              ↑
+            </button>
+          )}
         </div>
       </div>
     </div>

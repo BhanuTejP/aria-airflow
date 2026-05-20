@@ -1,4 +1,4 @@
-import { useReducer, useCallback } from 'react';
+import { useReducer, useCallback, useRef } from 'react';
 import { sendChat, confirmAction } from '../services/api';
 import type { AssistantResponse } from '../types/responses';
 import type { ActionConfirmRequest } from '../types/actions';
@@ -74,14 +74,24 @@ export function useAssistant() {
     sessionId: generateSessionId(),
   });
 
+  const abortRef = useRef<AbortController | null>(null);
+
   const sendMessage = useCallback(
     async (text: string, model?: string) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
       dispatch({ type: 'ADD_USER_MSG', text });
       dispatch({ type: 'SET_LOADING', value: true });
       try {
-        const response = await sendChat(text, state.sessionId, model);
+        const response = await sendChat(text, state.sessionId, model, controller.signal);
         dispatch({ type: 'ADD_ASSISTANT_MSG', response });
       } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          dispatch({ type: 'SET_LOADING', value: false });
+          return;
+        }
         dispatch({
           type: 'SET_ERROR',
           error: err instanceof Error ? err.message : 'Unknown error',
@@ -90,6 +100,12 @@ export function useAssistant() {
     },
     [state.sessionId],
   );
+
+  const cancel = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    dispatch({ type: 'SET_LOADING', value: false });
+  }, []);
 
   const confirmPendingAction = useCallback(
     async (req: ActionConfirmRequest) => {
@@ -119,7 +135,11 @@ export function useAssistant() {
     [state.sessionId],
   );
 
-  const reset = useCallback(() => dispatch({ type: 'RESET' }), []);
+  const reset = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    dispatch({ type: 'RESET' });
+  }, []);
 
-  return { ...state, sendMessage, confirmPendingAction, reset };
+  return { ...state, sendMessage, cancel, confirmPendingAction, reset };
 }

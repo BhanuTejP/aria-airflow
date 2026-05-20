@@ -12,7 +12,7 @@ export function AssistantPanel() {
   const [selectedModel, setSelectedModel] = useState('');
   const [actionsOpen, setActionsOpen] = useState(true);
   useTheme();
-  const { messages, isLoading, error, sessionId, sendMessage, confirmPendingAction, reset } =
+  const { messages, isLoading, error, sessionId, sendMessage, cancel, confirmPendingAction, reset } =
     useAssistant();
   const { models, defaultModel, loading: modelsLoading } = useModels();
   const prevMsgLen = useRef(0);
@@ -72,6 +72,7 @@ export function AssistantPanel() {
           <ConversationHistory
             messages={messages}
             sessionId={sessionId}
+            isLoading={isLoading}
             onFollowUp={handleSend}
             onConfirmAction={handleConfirm}
           />
@@ -79,6 +80,7 @@ export function AssistantPanel() {
 
         <InputBar
           onSend={handleSend}
+          onStop={cancel}
           isLoading={isLoading}
           models={models}
           defaultModel={defaultModel}

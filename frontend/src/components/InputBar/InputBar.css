@@ -69,3 +69,20 @@
   opacity: 0.35;
   cursor: not-allowed;
 }
+
+.input-bar__stop {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: none;
+  background: var(--color-error, #dc2626);
+  color: #fff;
+  cursor: pointer;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.15s;
+  line-height: 1;
+}

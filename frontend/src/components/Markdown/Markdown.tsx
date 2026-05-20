@@ -34,9 +34,13 @@ const components: Components = {
   a: ({ href, children }) => (
     <a
       href={href}
-      target="_blank"
-      rel="noreferrer noopener"
-      style={{ color: 'var(--color-link)', textDecoration: 'underline' }}
+      onClick={e => {
+        e.preventDefault();
+        // ARIA runs inside an Airflow iframe — use window.top to break out
+        // so the DAG page opens in a new tab from the parent window context.
+        window.top?.open(href, '_blank');
+      }}
+      style={{ color: 'var(--color-link)', textDecoration: 'underline', cursor: 'pointer' }}
     >
       {children}
     </a>

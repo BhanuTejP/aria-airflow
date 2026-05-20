@@ -50,9 +50,10 @@ const GROUPS: ActionGroup[] = [
 
 interface Props {
   onAction: (message: string) => void;
+  compact?: boolean;
 }
 
-export function QuickActionsPanel({ onAction }: Props) {
+export function QuickActionsPanel({ onAction, compact = false }: Props) {
   const [activeAction, setActiveAction] = useState<QuickAction | null>(null);
   const [dagId, setDagId] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -80,7 +81,7 @@ export function QuickActionsPanel({ onAction }: Props) {
   };
 
   return (
-    <div className="qap">
+    <div className={`qap${compact ? ' qap--compact' : ' qap--full'}`}>
       <p className="qap__hint">Ask a question or pick a quick action below.</p>
       <div className="qap__grid">
         {GROUPS.map((group) => (

@@ -1,10 +1,24 @@
 .qap {
-  flex: 1;
   overflow-y: auto;
   padding: 14px 12px 12px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* No messages: take all remaining space */
+.qap--full {
+  flex: 1;
+}
+
+/* Inside chat: fixed scrollable height */
+.qap--compact {
+  max-height: 210px;
+}
+
+/* Hide the hint text in compact mode — accordion header provides context */
+.qap--compact .qap__hint {
+  display: none;
 }
 
 .qap__hint {

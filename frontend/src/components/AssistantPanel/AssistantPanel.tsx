@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useAssistant } from '../../hooks/useAssistant';
 import { useModels } from '../../hooks/useModels';
 import { useTheme } from '../../hooks/useTheme';
@@ -10,14 +10,23 @@ import './AssistantPanel.css';
 
 export function AssistantPanel() {
   const [selectedModel, setSelectedModel] = useState('');
+  const [actionsOpen, setActionsOpen] = useState(true);
   useTheme();
   const { messages, isLoading, error, sessionId, sendMessage, confirmPendingAction, reset } =
     useAssistant();
   const { models, defaultModel, loading: modelsLoading } = useModels();
+  const prevMsgLen = useRef(0);
 
   useEffect(() => {
     if (defaultModel && !selectedModel) setSelectedModel(defaultModel);
   }, [defaultModel]);
+
+  // Auto-collapse when first message arrives; re-open on reset
+  useEffect(() => {
+    if (messages.length === 1 && prevMsgLen.current === 0) setActionsOpen(false);
+    if (messages.length === 0 && prevMsgLen.current > 0) setActionsOpen(true);
+    prevMsgLen.current = messages.length;
+  }, [messages.length]);
 
   const handleSend = useCallback(
     (text: string) => sendMessage(text, selectedModel || defaultModel),
@@ -27,6 +36,8 @@ export function AssistantPanel() {
   const handleConfirm = (token: string) => {
     void confirmPendingAction({ confirmation_token: token, session_id: sessionId });
   };
+
+  const hasMessages = messages.length > 0;
 
   return (
     <div className="assistant-panel" role="main" aria-label="ARIA">
@@ -41,9 +52,23 @@ export function AssistantPanel() {
       </div>
       <div className="assistant-panel__body">
         {error && <div className="assistant-panel__error">{error}</div>}
-        {messages.length === 0 ? (
-          <QuickActionsPanel onAction={handleSend} />
-        ) : (
+
+        {/* Quick Actions accordion — always present, auto-collapses on first message */}
+        <div className={`ap-accordion${actionsOpen && !hasMessages ? ' ap-accordion--full' : ''}`}>
+          <button
+            className="ap-accordion__toggle"
+            onClick={() => setActionsOpen((o) => !o)}
+            aria-expanded={actionsOpen}
+          >
+            <span>Quick Actions</span>
+            <span className={`ap-accordion__chevron${actionsOpen ? ' ap-accordion__chevron--open' : ''}`}>
+              ▾
+            </span>
+          </button>
+          {actionsOpen && <QuickActionsPanel onAction={handleSend} compact={hasMessages} />}
+        </div>
+
+        {hasMessages && (
           <ConversationHistory
             messages={messages}
             sessionId={sessionId}
@@ -51,6 +76,7 @@ export function AssistantPanel() {
             onConfirmAction={handleConfirm}
           />
         )}
+
         <InputBar
           onSend={handleSend}
           isLoading={isLoading}

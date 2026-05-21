@@ -1,6 +1,9 @@
 {
   "models": [
-    { "id": "openrouter/free",    "label": "OpenRouter Free" },
-    { "id": "openai/gpt-4o-mini", "label": "GPT-4o Mini" }
+    { "id": "openai/gpt-4o-mini", "label": "GPT-4o Mini" },
+    {"id": "tencent/hy3-preview", "label": "Tencent HY3 Preview"},
+    {"id": "minimax/minimax-m2.1", "label": "Minimax M2.1"},
+    {"id": "qwen/qwen3.6-35b-a3b", "label": "Qwen 3.6 35B A3B"},
+    { "id": "openrouter/free",    "label": "OpenRouter Free" }
   ]
 }

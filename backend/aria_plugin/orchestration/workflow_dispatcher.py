@@ -8,7 +8,7 @@ from aria_plugin.context import AppContext
 log = logging.getLogger("assistant.dispatcher")
 from aria_plugin.models.audit import AuditRecord
 from aria_plugin.models.requests import ChatRequest, PageContext
-from aria_plugin.models.responses import BaseAssistantResponse, DebugMetadata
+from aria_plugin.models.responses import BaseAssistantResponse, DebugMetadata, PartialResponse
 from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
 from aria_plugin.orchestration.context_resolver import ContextResolver
 from aria_plugin.orchestration.intent_router import IntentRouter
@@ -23,6 +23,7 @@ from aria_plugin.orchestration.workflows.nl_query import NLQueryWorkflow
 from aria_plugin.orchestration.workflows.recommendation import RecommendationWorkflow
 from aria_plugin.orchestration.workflows.run_investigation import RunInvestigationWorkflow
 from aria_plugin.orchestration.workflows.safe_action import SafeActionWorkflow
+from aria_plugin.orchestration.response_evaluator import should_escalate_to_investigation
 
 
 class WorkflowDispatcher:
@@ -73,6 +74,19 @@ class WorkflowDispatcher:
 
         response = await self._run_workflow(routing.intent, request, enriched, history, user_permissions or [], effective_model)
 
+        # Evaluator: catch investigation questions that slipped through to data workflows
+        # and received only metadata. Escalate to run_investigation as a fallback.
+        if should_escalate_to_investigation(routing.intent, request.message, response.answer):
+            log.info(
+                "[dispatcher] evaluator triggered escalation: intent=%s had no diagnostic content, "
+                "retrying as run_investigation", routing.intent,
+            )
+            escalated = await self._run_workflow(
+                "run_investigation", request, enriched, history, user_permissions or [], effective_model
+            )
+            if not isinstance(escalated, PartialResponse):
+                response = escalated
+
         elapsed_ms = (time.monotonic() - start) * 1000
         log.info(
             "[dispatcher] done intent=%s routing_source=%s latency=%.0fms response_type=%s",
@@ -87,11 +101,12 @@ class WorkflowDispatcher:
                 latency_ms=elapsed_ms,
             )
 
+        # Store the answer (richer — contains entity names like dag_ids) falling back to
+        # summary. Truncate so history doesn't bloat context for long list responses.
+        history_text = (response.answer or response.summary)[:600]
         self._ctx.session_store.append_exchange(
             request.session_id,
-            # summary is empty for conversational responses (general_chat, nl_query fallback);
-            # fall back to answer so follow-up messages have actual context to reason from.
-            {"user": request.message, "assistant": response.summary or response.answer},
+            {"user": request.message, "assistant": history_text},
         )
 
         record = AuditRecord(

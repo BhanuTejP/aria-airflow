@@ -55,13 +55,20 @@ class SafeActionWorkflow(BaseWorkflow):
         history: list[dict],
         user_permissions: list[str] | None = None,
     ) -> ActionPlanResponse | ConfirmationRequiredResponse | PermissionDeniedResponse | PartialResponse:
-        dag_id = page_context.dag_id
-        run_id = page_context.dag_run_id
-
-        if not (dag_id and run_id):
-            return self._partial("I need dag_id and dag_run_id to propose an action. Navigate to a DAG run page.")
-
         action_type = _detect_action_type(message)
+        dag_id = page_context.dag_id or self._dag_id_from_history(history)
+        run_id = page_context.dag_run_id or self._run_id_from_history(history)
+
+        if not dag_id:
+            return self._partial(
+                "I need a dag_id to propose an action. Mention the DAG name or navigate to a DAG run page."
+            )
+        if action_type != "trigger_dag" and not run_id:
+            return self._partial(
+                f"I need a run_id to {action_type.replace('_', ' ')}. "
+                "Mention the run ID or navigate to a specific DAG run."
+            )
+
         perms = user_permissions or []
 
         if not self._rbac.can_perform_action(action_type, perms):

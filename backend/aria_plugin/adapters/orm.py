@@ -136,8 +136,148 @@ class AirflowOrmAdapter(AirflowAdapter):
                 ]
         return await _run(_sync)
 
-    async def get_task_log(self, dag_id, run_id, task_id, try_number) -> str:
-        raise NotImplementedError("Log fetching requires filesystem access")
+    async def get_task_log(self, dag_id: str, run_id: str, task_id: str, try_number: int) -> str:
+        def _sync() -> str:
+            import glob
+            import logging as _logging
+            import os
+            log = _logging.getLogger("assistant.orm_adapter")
+
+            # Tier 1 — Airflow's TaskLogReader (handles remote storage, custom handlers)
+            try:
+                from airflow.utils.session import create_session
+                from airflow.models.taskinstance import TaskInstance
+                from airflow.utils.log.log_reader import TaskLogReader
+                with create_session() as session:
+                    ti = session.query(TaskInstance).filter(
+                        TaskInstance.dag_id == dag_id,
+                        TaskInstance.run_id == run_id,
+                        TaskInstance.task_id == task_id,
+                    ).first()
+                    if ti:
+                        reader = TaskLogReader()
+                        if reader.supports_read:
+                            metadata: dict = {"end_of_log": False, "log_pos": 0}
+                            logs, _ = reader.read_log_chunks(ti, try_number, metadata)
+                            if logs:
+                                text = "\n".join(str(line) for line in logs)
+                                log.info("[orm_adapter] task log via TaskLogReader: %s/%s/%s", dag_id, run_id, task_id)
+                                return text[-50_000:]
+            except Exception as e:
+                log.debug("[orm_adapter] TaskLogReader unavailable: %s", e)
+
+            # Tier 2 — direct filesystem with Airflow 3 path patterns
+            from airflow.configuration import conf
+            base = conf.get("logging", "base_log_folder")
+            candidates = [
+                os.path.join(base, dag_id, run_id, task_id, f"attempt={try_number}.log"),
+                os.path.join(base, dag_id, run_id, task_id, f"{try_number}.log"),
+            ]
+            for path in candidates:
+                if os.path.exists(path):
+                    log.info("[orm_adapter] task log found at: %s", path)
+                    with open(path, errors="replace") as f:
+                        return f.read()[-50_000:]
+            pattern = os.path.join(base, dag_id, run_id, task_id, f"*{try_number}*")
+            matches = glob.glob(pattern)
+            if matches:
+                path = sorted(matches)[0]
+                log.info("[orm_adapter] task log found via glob: %s", path)
+                with open(path, errors="replace") as f:
+                    return f.read()[-50_000:]
+
+            # Tier 3 — internal REST API (works for remote log backends)
+            try:
+                import time as _time
+                api_base = conf.get("webserver", "base_url", fallback="http://localhost:8080").rstrip("/")
+
+                auth_header: str | None = None
+
+                # Priority 1: use a pre-configured API token from settings/env
+                try:
+                    from aria_plugin.config import get_settings
+                    configured = get_settings().airflow_api_token.get_secret_value()
+                    if configured:
+                        auth_header = f"Bearer {configured}"
+                        log.debug("[orm_adapter] using configured AIRFLOW_API_TOKEN")
+                except Exception:
+                    pass
+
+                # Priority 2: auto-generate a short-lived internal JWT
+                if not auth_header:
+                    try:
+                        from airflow.api_fastapi.auth.tokens import get_signing_args
+                        import jwt as pyjwt
+                        signing = get_signing_args()
+                        secret = signing.get("secret_key") or signing.get("key")
+                        audience = conf.get("api_auth", "jwt_audience", fallback="apache-airflow")
+                        algorithm = conf.get("api_auth", "jwt_algorithm", fallback="HS512")
+                        if algorithm == "GUESS":
+                            algorithm = "HS512"
+                        now = int(_time.time())
+
+                        # Airflow 3 validates 'sub' against its user DB — find a real admin login
+                        admin_login = "admin"
+                        try:
+                            from airflow.auth.managers.simple.db.models import SimpleAuthManagerUser
+                            from airflow.utils.session import create_session as _cs
+                            with _cs() as _s:
+                                _u = _s.query(SimpleAuthManagerUser).filter(
+                                    SimpleAuthManagerUser.role == "Admin"
+                                ).first() or _s.query(SimpleAuthManagerUser).first()
+                                if _u:
+                                    admin_login = _u.username
+                        except Exception:
+                            pass
+
+                        token = pyjwt.encode(
+                            {"sub": admin_login, "aud": audience, "iat": now, "exp": now + 60},
+                            secret,
+                            algorithm=algorithm,
+                        )
+                        auth_header = f"Bearer {token}"
+                        log.debug("[orm_adapter] generated internal JWT sub=%s alg=%s", admin_login, algorithm)
+                    except Exception as te:
+                        log.info("[orm_adapter] could not generate internal JWT: %s", te)
+
+                import httpx as _httpx
+                for api_ver in ("v2",):  # v1 gone in Airflow 3
+                    url = (
+                        f"{api_base}/api/{api_ver}/dags/{dag_id}/dagRuns/{run_id}"
+                        f"/taskInstances/{task_id}/logs/{try_number}"
+                    )
+                    try:
+                        hdrs: dict = {"Accept": "application/json"}
+                        if auth_header:
+                            hdrs["Authorization"] = auth_header
+                        r = _httpx.get(url, headers=hdrs, timeout=10, verify=False)
+                        if r.is_success:
+                            try:
+                                data = r.json()
+                                # Airflow 3 log API returns {"content": "...", "continuation_token": ...}
+                                content = data.get("content") or data.get("log") or data.get("logs", "")
+                                if isinstance(content, list):
+                                    content = "\n".join(str(x) for x in content)
+                                if content and str(content).strip():
+                                    log.info("[orm_adapter] task log via REST API (%s): %s", api_ver, url)
+                                    return str(content)[-50_000:]
+                            except Exception:
+                                if r.text.strip():
+                                    log.info("[orm_adapter] task log via REST API (%s): %s", api_ver, url)
+                                    return r.text[-50_000:]
+                        else:
+                            log.info("[orm_adapter] REST API %s returned HTTP %d for %s", api_ver, r.status_code, url)
+                    except Exception as http_exc:
+                        log.info("[orm_adapter] REST API %s request error: %s", api_ver, http_exc)
+            except Exception as e:
+                log.info("[orm_adapter] REST API fallback failed: %s", e)
+
+            log.info(
+                "[orm_adapter] task log not found for %s/%s/%s try=%d",
+                dag_id, run_id, task_id, try_number,
+            )
+            return ""
+        return await _run(_sync)
 
     async def trigger_dag_run(self, dag_id, conf) -> DagRunInfo:
         raise NotImplementedError

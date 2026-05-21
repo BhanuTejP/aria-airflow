@@ -30,6 +30,10 @@ _FIELD_NAMES = frozenset({
     "dag_run", "dag_runs", "task_runs", "page_type", "try_number", "map_index",
 })
 
+# Suffixes that mark a snake_case token as a task/operator name, not a dag_id.
+# Prevents "fail_task" or "load_operator" from being misidentified as a DAG.
+_TASK_NAME_SUFFIXES = ("_task", "_operator", "_sensor", "_hook", "_branch", "_trigger")
+
 # Fallback: any snake_case token (word_with_underscores) is almost certainly an ID.
 _SNAKE_CASE = re.compile(r'\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b')
 
@@ -69,9 +73,10 @@ class ContextResolver:
                 candidate = m.group(1)
                 if candidate not in _CONTEXT_PATTERN_EXCLUDED:
                     return candidate
-        # Fallback: first snake_case token that is not a known field name.
+        # Fallback: first snake_case token that is not a known field name and
+        # does not look like a task/operator name (those end with _task, _operator, etc.).
         for candidate in _SNAKE_CASE.findall(msg):
-            if candidate not in _FIELD_NAMES:
+            if candidate not in _FIELD_NAMES and not candidate.endswith(_TASK_NAME_SUFFIXES):
                 return candidate
         return None
 
@@ -87,4 +92,8 @@ class ContextResolver:
                 candidate = m.group(1)
                 if candidate not in _CONTEXT_PATTERN_EXCLUDED:
                     return candidate
+        # Fallback: snake_case tokens with task-indicator suffixes are task IDs.
+        for candidate in _SNAKE_CASE.findall(msg):
+            if candidate not in _FIELD_NAMES and candidate.endswith(_TASK_NAME_SUFFIXES):
+                return candidate
         return None

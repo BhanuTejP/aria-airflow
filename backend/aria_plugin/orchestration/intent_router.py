@@ -24,6 +24,10 @@ _GREETING_WORDS = {
 _FOLLOWUP_REFS = {"those", "them", "these", "they", "rest", "remaining", "others"}
 _FOLLOWUP_MAX_TOKENS = 6
 
+# Diagnostic words that override the followup shortcut — "why these failed" is
+# an investigation question, not a data listing, even though it contains "these".
+_FOLLOWUP_DIAGNOSTIC_WORDS = {"why", "fail", "failed", "failing", "error", "broken", "issue", "problem", "cause", "reason"}
+
 
 _KEYWORD_INTENTS: list[tuple[list[str], str]] = [
     # safe_action: explicit action verbs — ordered before run_investigation so "retry" beats "why"
@@ -37,7 +41,11 @@ _KEYWORD_INTENTS: list[tuple[list[str], str]] = [
     # run_investigation: why-questions and root-cause phrases
     ([
         "why did", "why is", "why are", "why was", "why isn't", "why aren't",
+        "why these", "why those", "why they", "why this",
         "root cause", "what caused", "what's wrong", "what went wrong",
+        "reason for the failure", "reasons for the failure", "reasons for the fail",
+        "what are the reasons", "cause of the failure", "cause of the fail",
+        "got failed", "these failed", "those failed",
         "investigate", "debug this run",
     ], "run_investigation"),
     # log_analysis: "the log" catches "in the log" / "show the log" / "the logs" via substring
@@ -46,7 +54,9 @@ _KEYWORD_INTENTS: list[tuple[list[str], str]] = [
         "log shows", "in the log", "show log", "view log",
     ], "log_analysis"),
     (["frequently", "often fail", "most failures", "failure trend", "over the last", "historically"], "cross_run_analytics"),
-    (["policy", "convention", "runbook", "best practice", "how should we"], "knowledge_qa"),
+    (["policy", "convention", "runbook", "best practice", "how should we",
+      "known issues", "implementation of", "how is it implemented", "source code",
+      "what does this task", "what does this dag"], "knowledge_qa"),
     (["recommend", "what should i do", "next step", "how do i recover",
       "recovery path", "safest", "how to fix", "how to resolve"], "recommendation"),
 ]
@@ -57,6 +67,11 @@ _VALID_INTENTS = {
     "fact_lookup", "run_investigation", "log_analysis", "cross_run_analytics",
     "recommendation", "knowledge_qa", "safe_action", "nl_query", "general_chat",
 }
+
+# Referential words that signal the dag_id lives in conversation history, not the message.
+# When a dag-requiring intent matches but page_context has no dag_id, we still allow routing
+# through if the message is referential — the workflow will extract the dag from history.
+_REFERENTIAL_CONTEXT_WORDS = {"these", "those", "they", "this", "it", "the"}
 
 
 @dataclass
@@ -88,16 +103,22 @@ class IntentRouter:
         #      ("what are those", "show them", "list the rest") only make sense as
         #      follow-ups to a prior data query — route to nl_query so the SQL generator
         #      can resolve the reference from conversation history.
-        is_data_followup = len(tokens) <= _FOLLOWUP_MAX_TOKENS and bool(tokens & _FOLLOWUP_REFS)
+        is_data_followup = (
+            len(tokens) <= _FOLLOWUP_MAX_TOKENS
+            and bool(tokens & _FOLLOWUP_REFS)
+            and not bool(tokens & _FOLLOWUP_DIAGNOSTIC_WORDS)
+        )
         if is_data_followup:
             log.info("[intent_router] routing_source=followup_rule intent=nl_query message=%r", msg_stripped[:60])
             return RoutingResult(intent="nl_query", routing_source="followup_rule")
+
+        is_referential = bool(tokens & _REFERENTIAL_CONTEXT_WORDS)
 
         # 2 — Keyword rules (deterministic, O(n) keywords)
         for keywords, intent in _KEYWORD_INTENTS:
             if any(kw in msg_lower for kw in keywords):
                 dag_requiring = {"run_investigation", "log_analysis", "safe_action"}
-                if intent in dag_requiring and not page_context.get("dag_id"):
+                if intent in dag_requiring and not page_context.get("dag_id") and not is_referential:
                     log.info(
                         "[intent_router] routing_source=keyword_rule keyword→%s but no dag_id, "
                         "falling back to %s", intent, _DEFAULT_INTENT,
@@ -114,7 +135,7 @@ class IntentRouter:
         if heuristic:
             h_intent, h_score = heuristic
             dag_requiring = {"run_investigation", "log_analysis", "safe_action"}
-            if h_intent in dag_requiring and not page_context.get("dag_id"):
+            if h_intent in dag_requiring and not page_context.get("dag_id") and not is_referential:
                 log.info(
                     "[intent_router] routing_source=heuristic heuristic→%s but no dag_id, "
                     "falling back to %s (scores: %s)",
@@ -157,7 +178,7 @@ class IntentRouter:
                     return RoutingResult(intent=_DEFAULT_INTENT, routing_source="llm_low_confidence", confidence=confidence)
 
                 dag_requiring = {"run_investigation", "log_analysis", "safe_action"}
-                if intent in dag_requiring and not page_context.get("dag_id"):
+                if intent in dag_requiring and not page_context.get("dag_id") and not is_referential:
                     log.info(
                         "[intent_router] routing_source=llm intent=%s but no dag_id, falling back to %s",
                         intent, _DEFAULT_INTENT,

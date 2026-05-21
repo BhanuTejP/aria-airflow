@@ -70,6 +70,19 @@ _COLUMN_HINTS.update({
 
 _TABLES = ["dag_run", "task_instance", "dag", "dag_tag", "slot_pool", "import_error", "connection"]
 
+# Airflow-internal columns that are irrelevant to users and only inflate LLM context.
+_INTERNAL_COLUMNS = frozenset({
+    "context_carrier", "span_status",          # OpenTelemetry tracing
+    "partition_key", "partition_date",          # distributed-scheduler partitioning
+    "bundle_version", "created_dag_version_id", # internal versioning
+    "creating_job_id", "scheduled_by_job_id",  # internal job references
+    "log_template_id", "backfill_id",          # internal
+})
+
+
+def strip_internal_columns(rows: list[dict]) -> list[dict]:
+    return [{k: v for k, v in row.items() if k not in _INTERNAL_COLUMNS} for row in rows]
+
 
 def _build_schema() -> str:
     """Introspect live Airflow DB and build schema string for the LLM prompt."""
@@ -145,6 +158,7 @@ Current UTC time: {now}
 {history_block}
 Rules:
 - Generate a single SELECT query only. Never INSERT, UPDATE, DELETE, DROP.
+- Never use SELECT * — always name the specific columns the user needs.
 - Use standard SQLite syntax (strftime for date math, julianday for durations).
 - For "today" use: date('now') e.g. start_date >= date('now')
 - For "this week" use: start_date >= date('now', '-7 days')
@@ -268,6 +282,7 @@ def format_rows_as_bullets(rows: list[dict]) -> str:
     Python-side row formatter — produces a markdown bullet list with DAG links.
     Used as a guaranteed fallback when the LLM omits row data from its answer.
     """
+    rows = strip_internal_columns(rows)
     if not rows:
         return ""
 
@@ -335,11 +350,12 @@ def build_format_prompt(message: str, sql: str, rows: list[dict], history: list[
             for h in history[-3:]
         )
         history_block = f"Conversation history (do not contradict established facts):\n{lines}\n\n"
+    clean_rows = strip_internal_columns(rows)
     user = (
         f"{history_block}"
         f"User question: {message}\n\n"
         f"SQL executed:\n{sql}\n\n"
         f"{limit_note}\n\n"
-        f"Results ({len(rows)} rows returned):\n{json.dumps(rows[:100], default=str)}"
+        f"Results ({len(clean_rows)} rows returned):\n{json.dumps(clean_rows[:100], default=str)}"
     )
     return _FORMAT_SYSTEM, user

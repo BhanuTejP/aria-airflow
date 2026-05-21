@@ -38,7 +38,7 @@ class RunInvestigationWorkflow(BaseWorkflow):
         session_id: str,
         history: list[dict],
     ) -> RunInvestigationResponse | PartialResponse:
-        dag_id = page_context.dag_id
+        dag_id = page_context.dag_id or self._dag_id_from_history(history)
         run_id = page_context.dag_run_id
 
         if not dag_id:
@@ -64,14 +64,18 @@ class RunInvestigationWorkflow(BaseWorkflow):
 
             log_snippets: list[LogSnippet] = []
             for task in failed_tasks[:3]:
-                log = await self._log_svc.get_task_log(dag_id, run_id, task.task_id, task.try_number)
-                snippet = self._log_svc.extract_snippets(log, max_chars=2000)
-                log_snippets.append(LogSnippet(
-                    task_id=task.task_id,
-                    try_number=task.try_number,
-                    content=snippet,
-                    extracted_at="auto-extracted high-signal lines",
-                ))
+                try:
+                    raw_log = await self._log_svc.get_task_log(dag_id, run_id, task.task_id, task.try_number)
+                    if raw_log:
+                        snippet = self._log_svc.extract_snippets(raw_log, max_chars=2000)
+                        log_snippets.append(LogSnippet(
+                            task_id=task.task_id,
+                            try_number=task.try_number,
+                            content=snippet,
+                            extracted_at="auto-extracted high-signal lines",
+                        ))
+                except Exception:
+                    pass  # log unavailable in this environment; proceed with task instance data
             completed.append("fetch_logs")
 
             evidence = [

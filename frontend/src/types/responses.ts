@@ -16,6 +16,7 @@ export type ConfidenceLevel = 'high' | 'medium' | 'low' | 'not_applicable';
 export interface EvidenceItem {
   fact: string;
   source: string;
+  detail?: string;
 }
 
 export interface EntityRef {

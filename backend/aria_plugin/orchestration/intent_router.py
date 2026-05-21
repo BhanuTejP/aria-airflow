@@ -47,11 +47,15 @@ _KEYWORD_INTENTS: list[tuple[list[str], str]] = [
         "what are the reasons", "cause of the failure", "cause of the fail",
         "got failed", "these failed", "those failed",
         "investigate", "debug this run",
+        # "error logs for X" asks WHY failures happened, not just to view a log file
+        "error logs for", "logs for these", "logs for the failure",
     ], "run_investigation"),
-    # log_analysis: "the log" catches "in the log" / "show the log" / "the logs" via substring
+    # log_analysis: explicit log-viewing phrases; avoid short substrings like "the log"
+    # that false-match inside words like "logic" / "logging" / "logical"
     ([
-        "summarize log", "the log", "log error", "stack trace",
-        "log shows", "in the log", "show log", "view log",
+        "summarize log", "the logs", "log error", "stack trace",
+        "log shows", "logs show", "in the log", "show log", "view log",
+        "show the log", "check the log", "read the log", "from the log",
     ], "log_analysis"),
     (["frequently", "often fail", "most failures", "failure trend", "over the last", "historically"], "cross_run_analytics"),
     (["policy", "convention", "runbook", "best practice", "how should we",
@@ -71,7 +75,7 @@ _VALID_INTENTS = {
 # Referential words that signal the dag_id lives in conversation history, not the message.
 # When a dag-requiring intent matches but page_context has no dag_id, we still allow routing
 # through if the message is referential — the workflow will extract the dag from history.
-_REFERENTIAL_CONTEXT_WORDS = {"these", "those", "they", "this", "it", "the"}
+_REFERENTIAL_CONTEXT_WORDS = {"these", "those", "they", "this", "it"}
 
 
 @dataclass

@@ -45,3 +45,6 @@ class AirflowAdapter(ABC):
 
     @abstractmethod
     async def get_user_permissions(self, user_token: str) -> list[str]: ...
+
+    async def get_dag_source(self, dag_id: str) -> str:
+        return ""

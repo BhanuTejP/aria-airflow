@@ -279,6 +279,84 @@ class AirflowOrmAdapter(AirflowAdapter):
             return ""
         return await _run(_sync)
 
+    async def get_dag_source(self, dag_id: str) -> str:
+        def _sync() -> str:
+            import logging as _logging
+            log = _logging.getLogger("assistant.orm_adapter")
+
+            # Tier 1 — read directly from the file path stored in DagModel
+            try:
+                from airflow.utils.session import create_session
+                _, _, DagModel = _models()
+                with create_session() as s:
+                    dag = s.query(DagModel).filter(DagModel.dag_id == dag_id).first()
+                    if dag and dag.fileloc:
+                        with open(dag.fileloc, errors="replace") as f:
+                            source = f.read()
+                        log.info("[orm_adapter] dag source read from filesystem: %s", dag.fileloc)
+                        return source[:30_000]
+            except Exception as e:
+                log.debug("[orm_adapter] filesystem dag source unavailable: %s", e)
+
+            # Tier 2 — REST API /api/v2/dagSources/{dag_id}
+            try:
+                import time as _time
+                import httpx as _httpx
+                from airflow.configuration import conf as af_conf
+                api_base = af_conf.get("webserver", "base_url", fallback="http://localhost:8080").rstrip("/")
+
+                auth_header: str | None = None
+                try:
+                    from airflow.api_fastapi.auth.tokens import get_signing_args
+                    import jwt as pyjwt
+                    signing = get_signing_args()
+                    secret = signing.get("secret_key") or signing.get("key")
+                    audience = af_conf.get("api_auth", "jwt_audience", fallback="apache-airflow")
+                    algorithm = af_conf.get("api_auth", "jwt_algorithm", fallback="HS512")
+                    if algorithm == "GUESS":
+                        algorithm = "HS512"
+                    now = int(_time.time())
+                    admin_login = "admin"
+                    try:
+                        from airflow.auth.managers.simple.db.models import SimpleAuthManagerUser
+                        from airflow.utils.session import create_session as _cs
+                        with _cs() as _s:
+                            _u = _s.query(SimpleAuthManagerUser).filter(
+                                SimpleAuthManagerUser.role == "Admin"
+                            ).first() or _s.query(SimpleAuthManagerUser).first()
+                            if _u:
+                                admin_login = _u.username
+                    except Exception:
+                        pass
+                    token = pyjwt.encode(
+                        {"sub": admin_login, "aud": audience, "iat": now, "exp": now + 60},
+                        secret, algorithm=algorithm,
+                    )
+                    auth_header = f"Bearer {token}"
+                except Exception as te:
+                    log.info("[orm_adapter] dag source: could not generate JWT: %s", te)
+
+                url = f"{api_base}/api/v2/dagSources/{dag_id}"
+                hdrs: dict = {"Accept": "application/json"}
+                if auth_header:
+                    hdrs["Authorization"] = auth_header
+                r = _httpx.get(url, headers=hdrs, timeout=10, verify=False)
+                if r.is_success:
+                    try:
+                        content = r.json().get("content", "")
+                    except Exception:
+                        content = r.text
+                    if content and str(content).strip():
+                        log.info("[orm_adapter] dag source via REST API: %s", url)
+                        return str(content)[:30_000]
+                else:
+                    log.info("[orm_adapter] dag source REST returned HTTP %d for %s", r.status_code, url)
+            except Exception as e:
+                log.info("[orm_adapter] dag source REST fallback failed: %s", e)
+
+            return ""
+        return await _run(_sync)
+
     async def trigger_dag_run(self, dag_id, conf) -> DagRunInfo:
         raise NotImplementedError
 

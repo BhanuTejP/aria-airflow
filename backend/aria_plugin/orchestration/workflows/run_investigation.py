@@ -88,6 +88,12 @@ class RunInvestigationWorkflow(BaseWorkflow):
                     source="task_instances",
                 ),
             ]
+            for snippet in log_snippets:
+                evidence.append(EvidenceItem(
+                    fact=f"task_log:{snippet.task_id} (try {snippet.try_number})",
+                    source="log",
+                    detail=snippet.content,
+                ))
 
             context_data = {
                 "dag_id": dag_id,

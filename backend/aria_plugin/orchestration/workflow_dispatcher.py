@@ -81,8 +81,11 @@ class WorkflowDispatcher:
                 "[dispatcher] evaluator triggered escalation: intent=%s had no diagnostic content, "
                 "retrying as run_investigation", routing.intent,
             )
+            # Inject the nl_query answer into history so _dag_id_from_history can
+            # extract the dag_id that was just discovered (not yet in persisted history).
+            history_with_nl = history + [{"user": request.message, "assistant": response.answer[:600]}]
             escalated = await self._run_workflow(
-                "run_investigation", request, enriched, history, user_permissions or [], effective_model
+                "run_investigation", request, enriched, history_with_nl, user_permissions or [], effective_model
             )
             if not isinstance(escalated, PartialResponse):
                 response = escalated
@@ -173,6 +176,7 @@ class WorkflowDispatcher:
             wf = RecommendationWorkflow(
                 dag_run_service=ctx.dag_run_service,
                 task_service=ctx.task_service,
+                airflow_adapter=ctx.airflow_adapter,
                 **wf_args,
             )
             return await wf.execute(msg, pc, sid, hist)

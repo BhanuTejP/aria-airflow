@@ -25,6 +25,7 @@ const GROUPS: ActionGroup[] = [
     title: 'Failures',
     actions: [
       { label: 'Recent failures', message: 'Show DAG runs that failed in the last 24 hours' },
+      { label: 'Failures + root cause', message: 'Did any DAGs fail in the last 24 hours? If yes, what is the reason for the failure?' },
       { label: 'Top failing tasks', message: 'Which tasks fail most frequently?' },
       { label: 'Retry storms', message: 'Which tasks are retrying excessively?' },
       { label: 'Upstream dependency failures', message: 'Show upstream_failed task instances for', needsDagId: true },

@@ -5,6 +5,10 @@ _INVESTIGATION_SIGNALS = frozenset({
     "why", "reason", "reasons", "cause", "causes",
     "what went wrong", "what's wrong", "what caused",
     "explain why", "root cause",
+    # Phrase-level signals — survive typos in the preceding word
+    # ("resaon for failure" still contains "for failure")
+    "for failure", "for the failure", "of failure", "of the failure",
+    "for failing", "behind the failure",
 })
 
 # Keywords that indicate the answer actually contains diagnostic content

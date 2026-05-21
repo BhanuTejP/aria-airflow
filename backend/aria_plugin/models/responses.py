@@ -31,6 +31,7 @@ class ConfidenceLevel(str, Enum):
 class EvidenceItem(BaseModel):
     fact: str
     source: str
+    detail: str | None = None  # multiline content (e.g. log snippet) rendered as code block
 
 
 class EntityRef(BaseModel):

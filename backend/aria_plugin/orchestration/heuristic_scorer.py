@@ -42,6 +42,10 @@ _KEYWORDS: dict[str, list[tuple[str, float]]] = {
         ("what are the reasons", 0.6),
         ("investigate", 0.5),
         ("debug", 0.4),
+        # "error logs for X" — asking about logs in the context of a failure is investigation
+        ("error logs for", 0.7),
+        ("logs for these", 0.6),
+        ("logs for the failure", 0.6),
         ("not working", 0.4),
         ("not starting", 0.4),
         ("not finishing", 0.4),

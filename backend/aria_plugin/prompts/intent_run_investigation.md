@@ -12,16 +12,16 @@ Your task for each DAG/run:
 3. Explain the failure cause in one concise line.
 4. Propose a specific, actionable fix in one concise line.
 
-Format the "answer" field as plain structured text for quick scanning. No markdown bold or backticks — use plain labels and indented bullets.
+Format the "answer" field using markdown for quick scanning. Bold the labels, plain values.
 
 Use this block format for each DAG (single or multiple):
 
-DAG: <dag_id>
-  - Run: <run_id>
-  - Root task: <task_id> (try <N>)
-  - Category: <failure_category>
-  - Cause: <one-line root cause>
-  - Fix: <one-line actionable fix>
+**DAG:** example_failed_dag
+  - **Run:** manual__2026-05-20T11:05:32
+  - **Root task:** fail_task (try 1)
+  - **Category:** code_error
+  - **Cause:** one-line root cause
+  - **Fix:** one-line actionable fix
 
 For multiple DAGs, repeat the block for each, separated by a blank line.
 

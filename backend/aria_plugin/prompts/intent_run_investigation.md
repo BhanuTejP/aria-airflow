@@ -12,33 +12,18 @@ Your task for each DAG/run:
 3. Explain the failure cause in one concise line.
 4. Propose a specific, actionable fix in one concise line.
 
-Format the "answer" field as structured markdown for quick scanning.
+Format the "answer" field as plain structured text for quick scanning. No markdown bold or backticks — use plain labels and indented bullets.
 
-For a SINGLE DAG use this block format:
-- **DAG:** `<dag_id>`
-- **Run:** `<run_id>`
-- **Root task:** <task_id> (try <N>)
-- **Category:** <failure_category>
-- **Cause:** <one-line root cause>
-- **Fix:** <one-line actionable fix>
+Use this block format for each DAG (single or multiple):
 
-For MULTIPLE DAGs repeat the block for each DAG, separated by a blank line, with the DAG name as a bold heading above each block:
+DAG: <dag_id>
+  - Run: <run_id>
+  - Root task: <task_id> (try <N>)
+  - Category: <failure_category>
+  - Cause: <one-line root cause>
+  - Fix: <one-line actionable fix>
 
-**`<dag_id_1>`**
-- **DAG:** `<dag_id_1>`
-- **Run:** `<run_id>`
-- **Root task:** <task_id> (try <N>)
-- **Category:** <failure_category>
-- **Cause:** <one-line root cause>
-- **Fix:** <one-line fix>
-
-**`<dag_id_2>`**
-- **DAG:** `<dag_id_2>`
-- **Run:** `<run_id>`
-- **Root task:** <task_id> (try <N>)
-- **Category:** <failure_category>
-- **Cause:** <one-line root cause>
-- **Fix:** <one-line fix>
+For multiple DAGs, repeat the block for each, separated by a blank line.
 
 Output this JSON schema exactly:
 {

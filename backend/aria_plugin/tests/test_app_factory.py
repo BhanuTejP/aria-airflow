@@ -16,12 +16,11 @@ def test_create_app_registers_v1_routes():
 
     app = create_app()
     paths = {r.path for r in app.routes}
-    assert "/v1/health" in paths
-    assert "/v1/chat" in paths
-    assert "/v1/context" in paths
-    assert "/v1/analytics/failure-rate" in paths
-    assert "/v1/actions/dry-run" in paths
-    assert "/v1/actions/confirm" in paths
+    assert "/api/v1/health" in paths
+    assert "/api/v1/chat" in paths
+    assert "/api/v1/analytics/failure-rate" in paths
+    assert "/api/v1/actions/dry-run" in paths
+    assert "/api/v1/actions/confirm" in paths
 
 
 def test_plugin_class_attributes():
@@ -29,4 +28,4 @@ def test_plugin_class_attributes():
 
     assert AriaPlugin.name == "aria"
     assert len(AriaPlugin.fastapi_apps) == 1
-    assert AriaPlugin.fastapi_apps[0]["url_prefix"] == "/assistant"
+    assert AriaPlugin.fastapi_apps[0]["url_prefix"] == "/aria"

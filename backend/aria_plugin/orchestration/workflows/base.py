@@ -48,6 +48,18 @@ class BaseWorkflow:
                         return candidate
         return None
 
+    def _dag_ids_from_history(self, history: list[dict]) -> list[str]:
+        """Return all unique snake_case DAG ids found in the last 5 turns, most-recent first."""
+        seen: list[str] = []
+        for entry in reversed(history[-5:]):
+            for key in ("assistant", "user"):
+                text = entry.get(key, "")
+                for m in _HISTORY_SNAKE_CASE.finditer(text.lower()):
+                    candidate = m.group(1)
+                    if candidate not in _HISTORY_FIELD_NAMES and candidate not in seen:
+                        seen.append(candidate)
+        return seen
+
     def _run_id_from_history(self, history: list[dict]) -> str | None:
         """Scan the last 5 conversation turns for the most recently mentioned Airflow run_id."""
         for entry in reversed(history[-5:]):

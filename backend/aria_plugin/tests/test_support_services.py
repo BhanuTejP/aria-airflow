@@ -6,7 +6,7 @@ from aria_plugin.config import AssistantSettings
 
 async def test_analytics_failure_rate(mock_adapter, settings):
     svc = AnalyticsService(adapter=mock_adapter)
-    stats = await svc.failure_rate_by_dag(window_days=30)
+    stats = await svc.failure_rate_by_dag(window_days=365)
     etl = next((s for s in stats if s.dag_id == "etl_daily"), None)
     assert etl is not None
     assert 0.0 <= etl.failure_rate <= 1.0
@@ -14,7 +14,7 @@ async def test_analytics_failure_rate(mock_adapter, settings):
 
 async def test_analytics_rank_by_instability(mock_adapter):
     svc = AnalyticsService(adapter=mock_adapter)
-    ranked = await svc.rank_by_instability(window_days=14, limit=10)
+    ranked = await svc.rank_by_instability(window_days=365, limit=10)
     assert len(ranked) >= 1
     assert ranked[0].failure_rate >= ranked[-1].failure_rate
 

@@ -116,7 +116,7 @@ class IntentRouter:
             log.info("[intent_router] routing_source=followup_rule intent=nl_query message=%r", msg_stripped[:60])
             return RoutingResult(intent="nl_query", routing_source="followup_rule")
 
-        is_referential = bool(tokens & _REFERENTIAL_CONTEXT_WORDS)
+        is_referential = bool(tokens & _REFERENTIAL_CONTEXT_WORDS) and bool(history)
 
         # 2 — Keyword rules (deterministic, O(n) keywords)
         for keywords, intent in _KEYWORD_INTENTS:

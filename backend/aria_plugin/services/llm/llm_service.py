@@ -141,10 +141,13 @@ class LLMService:
         model: str = "",
     ) -> dict[str, Any]:
         self._require_adapter()
+        effective_model = model or self._settings.llm_default_model
+        log.info("[llm] call_reasoning intent=%s model=%s", intent, effective_model)
         prompt = self._prompt_service.build_prompt(intent, context, user_message, history)
         response = await self._adapter.complete(  # type: ignore[union-attr]
-            prompt, model=model or self._settings.llm_default_model, max_tokens=4096
+            prompt, model=effective_model, max_tokens=4096
         )
+        log.info("[llm] call_reasoning tokens=%d content=%r", response.completion_tokens, response.content[:300])
         return self._parse_json_response(response.content)
 
     async def call_summary(

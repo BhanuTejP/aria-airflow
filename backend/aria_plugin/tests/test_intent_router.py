@@ -225,3 +225,25 @@ async def test_heuristic_retry_failed_is_safe_action(router):
 async def test_heuristic_stuck_dag_is_run_investigation(router):
     result = await router.classify("why is the pipeline stuck?", _DAG_CTX)
     assert result.intent == "run_investigation"
+
+
+# --- referential bypass requires history ---
+
+async def test_referential_word_in_new_session_falls_back_to_nl_query(router):
+    # "they" is referential but empty history means nothing to refer to —
+    # the dag_id guard must fire and fall back to nl_query.
+    result = await router.classify(
+        "show me all the failures and provide the reason why they got failed", {}, history=[]
+    )
+    assert result.intent == "nl_query"
+
+
+async def test_referential_word_with_history_bypasses_guard(router):
+    # Same message but with prior history that contains a dag_id should allow
+    # the referential bypass — the workflow can extract the dag from history.
+    history = [{"user": "overall failures", "assistant": "example_failed_dag had 2 failures."}]
+    result = await router.classify(
+        "why they got failed", {}, history=history
+    )
+    # Should route to run_investigation (keyword "they" + referential bypass applies)
+    assert result.intent == "run_investigation"

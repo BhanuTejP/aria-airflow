@@ -46,6 +46,67 @@ async def test_run_investigation_returns_structured_response(
     assert result.likely_root_cause != ""
 
 
+async def test_run_investigation_multi_dag_from_history(
+    settings, mock_llm_service, secrets_redactor
+):
+    """When multiple DAG ids appear in history (no page context), all are investigated."""
+    from unittest.mock import AsyncMock
+    from aria_plugin.adapters.base import AirflowAdapter
+    from aria_plugin.models.dag_models import DagRunInfo, DagRunState, TaskInstanceInfo, TaskInstanceState
+    from aria_plugin.services.dag_run_service import DagRunService
+    from aria_plugin.services.task_service import TaskService
+    from aria_plugin.services.log_service import LogService
+    from datetime import datetime, timezone
+
+    _NOW = datetime(2026, 5, 26, tzinfo=timezone.utc)
+
+    class MultiDagAdapter(AirflowAdapter):
+        async def get_dag_runs(self, dag_id, limit=25, start_date=None):
+            return [DagRunInfo(dag_id=dag_id, run_id=f"manual__{dag_id}", state=DagRunState.FAILED, start_date=_NOW)]
+        async def get_dag_run(self, dag_id, run_id):
+            return DagRunInfo(dag_id=dag_id, run_id=run_id, state=DagRunState.FAILED, start_date=_NOW)
+        async def get_task_instances(self, dag_id, run_id):
+            return [TaskInstanceInfo(dag_id=dag_id, run_id=run_id, task_id="fail_task", try_number=1, state=TaskInstanceState.FAILED)]
+        async def get_task_log(self, dag_id, run_id, task_id, try_number):
+            return ""
+        async def get_dag(self, dag_id): ...
+        async def list_dags(self, **kw): return []
+        async def trigger_dag_run(self, dag_id, conf): ...
+        async def retry_task(self, *a): return True
+        async def clear_task_instances(self, *a): return True
+        async def get_user_permissions(self, token): return []
+
+    adapter = MultiDagAdapter()
+    workflow = RunInvestigationWorkflow(
+        dag_run_service=DagRunService(adapter=adapter),
+        task_service=TaskService(adapter=adapter),
+        log_service=LogService(adapter=adapter, secrets_redactor=secrets_redactor),
+        llm_service=mock_llm_service,
+        prompt_assembler=__import__("aria_plugin.orchestration.prompt_assembler", fromlist=["PromptAssembler"]).PromptAssembler(settings=settings),
+        output_validator=__import__("aria_plugin.orchestration.output_validator", fromlist=["StructuredOutputValidator"]).StructuredOutputValidator(llm_service=None),
+        confidence_scorer=__import__("aria_plugin.orchestration.confidence_scorer", fromlist=["ConfidenceScorer"]).ConfidenceScorer(),
+    )
+
+    history = [
+        {"user": "overall failures", "assistant": "example_failed_dag had 2 failures. example_display_name had 1 failure."},
+    ]
+    ctx = PageContext(page_type="nav")
+    result = await workflow.execute(
+        message="why did they fail?",
+        page_context=ctx,
+        session_id="test-multi",
+        history=history,
+    )
+
+    assert isinstance(result, RunInvestigationResponse)
+    # Both DAGs should appear in evidence
+    evidence_text = " ".join(e.fact for e in result.evidence)
+    assert "example_failed_dag" in evidence_text
+    assert "example_display_name" in evidence_text
+    # Failed tasks from both DAGs collected
+    assert len(result.failed_tasks) >= 2
+
+
 async def test_run_investigation_partial_response_when_no_dag_id(
     mock_adapter, settings, mock_llm_service, secrets_redactor
 ):

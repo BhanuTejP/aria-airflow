@@ -31,7 +31,7 @@ async def chat(
     response = await dispatcher.dispatch(request, user_id=user_id, user_permissions=perms)
     log.info("[chat] session=%s response_type=%s confidence=%s answer=%r",
              request.session_id, response.response_type, response.confidence,
-             (response.summary or response.answer)[:100])
+             (response.answer or response.summary)[:100])
     return response.model_dump()
 
 

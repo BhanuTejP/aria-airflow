@@ -266,7 +266,8 @@ class AirflowOrmAdapter(AirflowAdapter):
                                     log.info("[orm_adapter] task log via REST API (%s): %s", api_ver, url)
                                     return r.text[-50_000:]
                         else:
-                            log.info("[orm_adapter] REST API %s returned HTTP %d for %s", api_ver, r.status_code, url)
+                            body = r.text[:300].strip() if r.text else ""
+                            log.info("[orm_adapter] REST API %s returned HTTP %d for %s body=%r", api_ver, r.status_code, url, body)
                     except Exception as http_exc:
                         log.info("[orm_adapter] REST API %s request error: %s", api_ver, http_exc)
             except Exception as e:

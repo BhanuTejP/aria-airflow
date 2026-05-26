@@ -8,7 +8,10 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 
-from airflow.api_fastapi.core_api.security import resolve_user_from_token
+try:
+    from airflow.api_fastapi.core_api.security import resolve_user_from_token
+except ImportError:
+    resolve_user_from_token = None  # type: ignore[assignment]  # not available outside Airflow runtime
 
 _BYPASS_PATHS = {"/assistant/v1/health"}
 _UI_PREFIX = "/assistant/ui"

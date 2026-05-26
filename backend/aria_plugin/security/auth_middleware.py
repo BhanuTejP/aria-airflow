@@ -20,6 +20,7 @@ class AriaAuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         token = _extract_token(request)
+        request.state.token = token
         try:
             request.state.user = await resolve_user_from_token(token)
         except HTTPException as exc:

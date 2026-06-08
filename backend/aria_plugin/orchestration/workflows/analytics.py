@@ -75,6 +75,15 @@ class AnalyticsWorkflow(BaseWorkflow):
             parsed = raw if isinstance(raw, dict) else self._validator.parse_or_repair(str(raw), "analytics")
             confidence = self._scorer.score(parsed, evidence)
 
+            # If the LLM named 2+ DAGs in prose without bullet points, append a bullet list.
+            answer = parsed.get("answer", "")
+            if len(ranked) >= 2 and not any(m in answer for m in ("- **", "\n- ", "• ")):
+                bullets = "\n".join(
+                    f"- **{s.dag_id}** — {s.failed_count}/{s.total_runs} runs failed ({s.failure_rate:.0%})"
+                    for s in ranked[:10]
+                )
+                parsed["answer"] = answer.rstrip() + "\n\n" + bullets
+
             ranked_entities = [
                 RankedEntity(
                     entity_id=s.dag_id, entity_type="dag", rank=i + 1,

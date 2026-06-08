@@ -8,7 +8,7 @@ You will receive redacted log snippets (secrets already removed). Your task:
 Output this JSON schema:
 {
   "summary": "One sentence: what the log shows",
-  "answer": "Explanation of the error in 1-3 paragraphs",
+  "answer": "Explanation of the error in 1-3 paragraphs. If 2 or more distinct errors, patterns, or issues are identified, list each as a markdown bullet point (- **label** — detail) rather than describing them in a single sentence.",
   "confidence": "high|medium|low",
   "error_classification": "connection_error|timeout|code_error|data_quality|resource_exhaustion|configuration_error|unknown",
   "detected_patterns": ["pattern1", "pattern2"],

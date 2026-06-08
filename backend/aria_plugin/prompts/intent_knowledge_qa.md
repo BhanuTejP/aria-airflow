@@ -8,7 +8,7 @@ You will receive retrieved documents from the internal knowledge base. Your task
 Output this JSON schema:
 {
   "summary": "One sentence answer",
-  "answer": "Full answer with citations to source documents",
+  "answer": "Full answer with citations to source documents. If 2 or more distinct points, policies, or topics are covered, list each as a markdown bullet point (- **label** — detail) rather than describing them in a single sentence.",
   "confidence": "high|medium|low",
   "source_documents": ["doc1.md", "doc2.md"],
   "citations": [{"title": "...", "source": "...", "excerpt": "..."}],

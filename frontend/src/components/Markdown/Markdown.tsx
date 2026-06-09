@@ -31,6 +31,42 @@ const components: Components = {
       {children}
     </code>
   ),
+  table: ({ children }) => (
+    <table
+      style={{
+        borderCollapse: 'collapse',
+        width: '100%',
+        fontSize: BASE_SIZE,
+        margin: '6px 0',
+      }}
+    >
+      {children}
+    </table>
+  ),
+  th: ({ children }) => (
+    <th
+      style={{
+        textAlign: 'left',
+        padding: '4px 8px',
+        borderBottom: '2px solid var(--color-border)',
+        fontWeight: 600,
+        whiteSpace: 'nowrap',
+      }}
+    >
+      {children}
+    </th>
+  ),
+  td: ({ children }) => (
+    <td
+      style={{
+        padding: '3px 8px',
+        borderBottom: '1px solid var(--color-border)',
+        verticalAlign: 'top',
+      }}
+    >
+      {children}
+    </td>
+  ),
   a: ({ href, children }) => (
     <a
       href={href}

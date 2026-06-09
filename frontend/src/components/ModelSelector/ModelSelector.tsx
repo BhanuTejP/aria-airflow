@@ -69,17 +69,21 @@ export function ModelSelector({ models, defaultModel, loading, onChange, dropUp 
   };
 
   const handleBlur = () => {
-    // If user typed something that matches no option, treat as custom model
-    if (filterQuery !== null && filterQuery.trim()) {
+    // Read directly from the DOM input to avoid stale React state: the outside-click
+    // mousedown handler calls setFilterQuery(null), which React 18 can flush before
+    // this blur handler runs, making filterQuery appear null even though the user
+    // had typed a custom model name.
+    const trimmed = (inputRef.current?.value ?? '').trim();
+    if (trimmed && trimmed !== selectedLabel) {
       const exact = models.find(
-        (m) => m.id === filterQuery.trim() || m.label.toLowerCase() === filterQuery.trim().toLowerCase(),
+        (m) => m.id === trimmed || m.label.toLowerCase() === trimmed.toLowerCase(),
       );
       if (exact) {
         commit(exact);
       } else {
-        setSelectedLabel(filterQuery.trim());
-        setSelectedId(filterQuery.trim());
-        onChange(filterQuery.trim());
+        setSelectedLabel(trimmed);
+        setSelectedId(trimmed);
+        onChange(trimmed);
         setFilterQuery(null);
       }
     } else {
@@ -99,8 +103,18 @@ export function ModelSelector({ models, defaultModel, loading, onChange, dropUp 
       e.preventDefault();
       setHighlighted((h) => Math.max(h - 1, 0));
     } else if (e.key === 'Enter') {
-      if (filtered[highlighted]) commit(filtered[highlighted]);
-      else setOpen(false);
+      if (filtered[highlighted]) {
+        commit(filtered[highlighted]);
+      } else {
+        const typed = (inputRef.current?.value ?? filterQuery ?? '').trim();
+        if (typed) {
+          setSelectedLabel(typed);
+          setSelectedId(typed);
+          onChange(typed);
+          setFilterQuery(null);
+        }
+        setOpen(false);
+      }
     } else if (e.key === 'Escape') {
       setFilterQuery(null);
       setOpen(false);

@@ -51,7 +51,7 @@ class NLQueryWorkflow(BaseWorkflow):
                 system=system,
                 user_message=user_msg,
                 model=self._model,
-                max_tokens=512,
+                max_tokens=1024,
             )
             completed.append("sql_generation")
             sql = qe.extract_sql(raw_sql)
@@ -80,6 +80,10 @@ class NLQueryWorkflow(BaseWorkflow):
                         "explain directly without querying the database."
                         "\n- Only ask a clarifying question if the intent is truly ambiguous "
                         "even after reading the conversation history."
+                        "\n- IMPORTANT: Do NOT invent, guess, or fabricate any DAG names, run IDs, "
+                        "task names, failure reasons, or any database values. If the answer requires "
+                        "live data that is not in the conversation history, say clearly: "
+                        "\"I couldn't retrieve the data for that — please try rephrasing your question.\""
                         + history_section
                     ),
                     user_message=message,

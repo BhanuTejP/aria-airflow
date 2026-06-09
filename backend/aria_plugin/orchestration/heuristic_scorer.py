@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import difflib
+import logging
+import re
+
+log = logging.getLogger("assistant.heuristic_scorer")
+
 # Minimum total weight for a single intent to be routed without LLM.
 THRESHOLD = 0.30
 
@@ -206,10 +212,43 @@ _KEYWORDS: dict[str, list[tuple[str, float]]] = {
 }
 
 
+# Words that appear in keyword phrases (length >= 4). Built once at import time.
+# Used as the correction vocabulary — only words here can be suggested as fixes.
+_KEYWORD_VOCAB: frozenset[str] = frozenset(
+    word
+    for keywords in _KEYWORDS.values()
+    for kw, _ in keywords
+    for word in kw.split()
+    if len(word) >= 4
+)
+
+
+def _normalize_for_scoring(msg_lower: str) -> str:
+    """
+    Word-level fuzzy correction so common typos don't defeat keyword matching.
+    Only corrects words ≥4 chars that are not already in the keyword vocabulary.
+    Short words and exact matches pass through unchanged.
+    """
+    words = re.findall(r'\w+', msg_lower)
+    corrected: list[str] = []
+    for word in words:
+        if len(word) < 4 or word in _KEYWORD_VOCAB:
+            corrected.append(word)
+        else:
+            matches = difflib.get_close_matches(word, _KEYWORD_VOCAB, n=1, cutoff=0.82)
+            if matches and matches[0] != word:
+                log.debug("typo correction: %r → %r", word, matches[0])
+                corrected.append(matches[0])
+            else:
+                corrected.append(word)
+    return " ".join(corrected)
+
+
 def score_intents(msg_lower: str) -> dict[str, float]:
     """Return the summed keyword weight for each intent against the lowercased message."""
+    normalized = _normalize_for_scoring(msg_lower)
     return {
-        intent: sum(w for kw, w in keywords if kw in msg_lower)
+        intent: sum(w for kw, w in keywords if kw in normalized)
         for intent, keywords in _KEYWORDS.items()
     }
 

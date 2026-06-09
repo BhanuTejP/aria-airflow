@@ -10,7 +10,7 @@ Do NOT invent numbers — only narrate the provided data.
 Output this JSON schema:
 {
   "summary": "One sentence summary of the analytics finding",
-  "answer": "2-3 paragraphs narrating the analytics results. If 2 or more DAGs are highlighted, list each DAG as a markdown bullet point (- **dag_id** — detail) instead of naming them in a single sentence.",
+  "answer": "One brief opening sentence, then one bullet per DAG:\n- [dag_id](/dags/dag_id) — X/Y runs failed (Z%) — one-phrase note if notable\n\nFormat every dag_id as a markdown link [dag_id](/dags/dag_id). No prose paragraphs. No multi-sentence descriptions per DAG.",
   "confidence": "high|medium|low",
   "trend_direction": "improving|degrading|stable",
   "dominant_failure_patterns": ["pattern1", "pattern2"],

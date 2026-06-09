@@ -202,8 +202,9 @@ Rules you must follow:
    task_id, etc.), use a markdown bullet list (- item). One bullet per row. Each bullet: key
    identifier first, then the most relevant fields (state, start/end time, duration, owner).
    Keep each bullet to one line. Use plain prose for single-row or pure aggregate results.
-6. DAG links — format every dag_id as a markdown link: [dag_id](/dags/dag_id)
-   Apply this in both bullet items and prose. Example: [example_etl_dag](/dags/example_etl_dag)
+6. DAG links — when a result row has a `dag_id` column, format that value as a markdown link:
+   [dag_id](/dags/dag_id). Only apply to actual dag_id column values. Do NOT link pool names,
+   run_ids, task_ids, hostnames, or any other identifier. Example: [example_etl_dag](/dags/example_etl_dag)
 7. Be concise — avoid padding sentences. Let the bullet list carry the detail.
 
 Respond with JSON:
@@ -338,11 +339,15 @@ def _extract_limit(sql: str) -> int | None:
 def build_format_prompt(message: str, sql: str, rows: list[dict], history: list[dict] | None = None) -> tuple[str, str]:
     import json
     limit = _extract_limit(sql)
-    limit_note = (
-        f"limit_applied: {limit} (only the first {limit} rows are shown — "
-        "the true total may be higher; do not state the limit as the total)"
-        if limit else "limit_applied: null (these are all matching rows)"
-    )
+    if limit is None:
+        limit_note = "limit_applied: null (these are all matching rows)"
+    elif len(rows) < limit:
+        limit_note = "limit_applied: null (query had LIMIT but fewer rows matched — these are all matching rows)"
+    else:
+        limit_note = (
+            f"limit_applied: {limit} (only the first {limit} rows are shown — "
+            "the true total may be higher; do not state the limit as the total)"
+        )
     history_block = ""
     if history:
         lines = "\n".join(

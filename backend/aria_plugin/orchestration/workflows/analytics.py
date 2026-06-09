@@ -77,9 +77,9 @@ class AnalyticsWorkflow(BaseWorkflow):
 
             # If the LLM named 2+ DAGs in prose without bullet points, append a bullet list.
             answer = parsed.get("answer", "")
-            if len(ranked) >= 2 and not any(m in answer for m in ("- **", "\n- ", "• ")):
+            if len(ranked) >= 1 and not any(m in answer for m in ("- **", "\n- ", "• ")):
                 bullets = "\n".join(
-                    f"- **{s.dag_id}** — {s.failed_count}/{s.total_runs} runs failed ({s.failure_rate:.0%})"
+                    f"- [{s.dag_id}](/dags/{s.dag_id}) — {s.failed_count}/{s.total_runs} runs failed ({s.failure_rate:.0%})"
                     for s in ranked[:10]
                 )
                 parsed["answer"] = answer.rstrip() + "\n\n" + bullets

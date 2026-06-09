@@ -5,21 +5,93 @@ import re
 from aria_plugin.models.requests import PageContext
 
 
-def _parse_window_days(message: str) -> int:
+_WORD_TO_NUM = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20,
+    "thirty": 30, "sixty": 60, "ninety": 90,
+    "couple": 2, "few": 3, "several": 4,
+}
+
+_MONTH_NAMES = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+    "january": 1, "february": 2, "march": 3, "april": 4, "june": 6,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+}
+
+_UNIT_DAYS = {"hour": 1, "day": 1, "week": 7, "month": 30, "quarter": 90, "year": 365}
+
+
+def _parse_window_days(message: str, history: list[dict] | None = None) -> int:
+    import datetime
+    import math
     msg = message.lower()
-    # "last N days/weeks/months/years"
-    m = re.search(r'last\s+(\d+)\s+(day|week|month|year)s?', msg)
+    today = datetime.date.today()
+
+    # "from/since month-name year" — "from January 2026", "since Mar 2025"
+    m = re.search(r'\b(?:from|since)\s+(' + '|'.join(_MONTH_NAMES) + r')\w*\s+(\d{4})\b', msg)
     if m:
-        n, unit = int(m.group(1)), m.group(2)
-        return n * {"day": 1, "week": 7, "month": 30, "year": 365}[unit]
-    if any(p in msg for p in ("last week", "past week", "this week")):
-        return 7
-    if any(p in msg for p in ("last month", "past month", "this month")):
-        return 30
-    if "last quarter" in msg:
-        return 90
-    if any(p in msg for p in ("last year", "past year", "this year")):
-        return 365
+        month, year = _MONTH_NAMES[m.group(1)], int(m.group(2))
+        start = datetime.date(year, month, 1)
+        return max(1, (today - start).days)
+
+    # "from/since YYYY" / "YYYY onwards" / "YYYY onward" / "YYYY till date"
+    m = re.search(r'\b(?:from|since)\s+(\d{4})\b|(\d{4})\s+(?:onwards?|till date|to date|to now)', msg)
+    if m:
+        year = int(m.group(1) or m.group(2))
+        start = datetime.date(year, 1, 1)
+        return max(1, (today - start).days)
+
+    # "in YYYY" — treat as Jan 1 of that year to today (or end of year if past)
+    m = re.search(r'\bin\s+(\d{4})\b', msg)
+    if m:
+        year = int(m.group(1))
+        start = datetime.date(year, 1, 1)
+        end = min(today, datetime.date(year, 12, 31))
+        return max(1, (end - start).days)
+
+    # "year to date" / "ytd" / "this year so far"
+    if re.search(r'\bytd\b|year.to.date|this year so far', msg):
+        return max(1, (today - datetime.date(today.year, 1, 1)).days)
+
+    # "last/past/previous N days/weeks/months/years/hours" — digit or written number
+    num_pat = r'(\d+(?:\.\d+)?|' + '|'.join(_WORD_TO_NUM) + r')'
+    m = re.search(
+        rf'\b(?:last|past|previous|over the last|over the past)\s+{num_pat}\s+(hour|day|week|month|quarter|year)s?',
+        msg,
+    )
+    if m:
+        raw, unit = m.group(1), m.group(2)
+        n = float(raw) if raw.replace('.', '', 1).isdigit() else _WORD_TO_NUM[raw]
+        days = n * _UNIT_DAYS[unit]
+        return max(1, math.ceil(days))
+
+    # "this/last/past week/month/quarter/year" — bare unit phrases
+    for phrase, days in [
+        ("this week", 7), ("last week", 7), ("past week", 7), ("previous week", 7),
+        ("this month", 30), ("last month", 30), ("past month", 30), ("previous month", 30),
+        ("this quarter", 90), ("last quarter", 90), ("past quarter", 90),
+        ("this year", 365), ("last year", 365), ("past year", 365),
+        ("today", 1), ("yesterday", 1),
+    ]:
+        if phrase in msg:
+            return days
+
+    # "since last week/month/year"
+    m = re.search(r'\bsince last\s+(week|month|quarter|year)\b', msg)
+    if m:
+        return _UNIT_DAYS[m.group(1)]
+
+    # No time window in current message — check history for the most recent one.
+    if history:
+        for exchange in reversed(history):
+            prior = exchange.get("user", "")
+            if prior and prior.lower() != message.lower():
+                candidate = _parse_window_days(prior)
+                if candidate != 7:  # 7 is the default; only use if it was explicitly set
+                    return candidate
+
     return 7  # default to one week
 from aria_plugin.models.responses import (
     AnalyticsSummaryResponse, EvidenceItem, PartialResponse, RankedEntity,
@@ -48,7 +120,7 @@ class AnalyticsWorkflow(BaseWorkflow):
         self, message: str, page_context: PageContext, session_id: str, history: list[dict],
         window_days: int = 0,
     ) -> AnalyticsSummaryResponse | PartialResponse:
-        window_days = window_days or _parse_window_days(message)
+        window_days = window_days or _parse_window_days(message, history=history)
         completed: list[str] = []
         try:
             ranked = await self._analytics.rank_by_instability(window_days=window_days, limit=20)

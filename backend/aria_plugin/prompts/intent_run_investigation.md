@@ -13,10 +13,11 @@ Your task for each DAG/run:
 4. Propose a specific, actionable fix in one concise line.
 
 Format the "answer" field using markdown for quick scanning. Bold the labels, plain values.
+Always format every dag_id as a markdown link: [dag_id](/dags/dag_id).
 
 Use this block format for each DAG (single or multiple):
 
-**DAG:** example_failed_dag
+**DAG:** [example_failed_dag](/dags/example_failed_dag)
   - **Run:** manual__2026-05-20T11:05:32
   - **Root task:** fail_task (try 1)
   - **Category:** code_error

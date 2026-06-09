@@ -66,9 +66,20 @@ _COLUMN_HINTS.update({
         "port": "port number",
         "description": "human-readable description",
     },
+    "job": {
+        "id": "job id",
+        "dag_id": "DAG this job is associated with (NULL for scheduler/triggerer jobs)",
+        "state": "running | success | failed | null",
+        "job_type": "LocalTaskJob (task worker) | SchedulerJob | TriggererJob | BackfillJob",
+        "start_date": "when the job started (UTC)",
+        "end_date": "when the job ended (UTC), NULL if still running",
+        "latest_heartbeat": "last heartbeat timestamp — use to assess worker health; stale if > 30s ago",
+        "hostname": "worker hostname",
+        "executor_class": "executor used by this job",
+    },
 })
 
-_TABLES = ["dag_run", "task_instance", "dag", "dag_tag", "slot_pool", "import_error", "connection"]
+_TABLES = ["dag_run", "task_instance", "dag", "dag_tag", "slot_pool", "import_error", "connection", "job"]
 
 # Airflow-internal columns that are irrelevant to users and only inflate LLM context.
 _INTERNAL_COLUMNS = frozenset({
@@ -144,6 +155,17 @@ TABLE: dag
   timetable_description TEXT    -- human-readable schedule
   next_dagrun          DATETIME -- next scheduled run time (UTC)
   has_import_errors    BOOLEAN
+
+TABLE: job
+  id                   INTEGER
+  dag_id               TEXT     -- NULL for scheduler/triggerer jobs
+  state                TEXT     -- running | success | failed | null
+  job_type             TEXT     -- LocalTaskJob (task worker) | SchedulerJob | TriggererJob | BackfillJob
+  start_date           DATETIME -- when the job started (UTC)
+  end_date             DATETIME -- when the job ended (UTC), NULL if still running
+  latest_heartbeat     DATETIME -- last heartbeat; stale if > 30s ago indicates unhealthy worker
+  hostname             TEXT     -- worker hostname
+  executor_class       TEXT
 """.strip()
 
 AIRFLOW_SCHEMA = _build_schema()
@@ -182,6 +204,18 @@ Rules:
   changes. Do NOT query for error counts or failed runs as a proxy for "why". Instead generate a
   query that returns contextual columns (dag_id, owners, timetable_summary, description, tags via
   JOIN with dag_tag) so the user can infer the reason.
+- For worker health questions, use the `job` table: always filter state = 'running' so only active
+  workers appear. A worker is healthy if latest_heartbeat is within ~30 seconds of now.
+  The job table has no foreign key to slot_pool; use CROSS JOIN when combining them (slot_pool is
+  always a small table). Never use ON 1=1 — write CROSS JOIN explicitly.
+  Example: SELECT j.hostname, j.job_type, j.latest_heartbeat,
+                  (julianday('now') - julianday(j.latest_heartbeat)) * 86400 AS seconds_since_heartbeat,
+                  p.pool, p.slots AS total_slots,
+                  (SELECT COUNT(*) FROM task_instance ti WHERE ti.pool = p.pool AND ti.state = 'running') AS occupied_slots
+           FROM job j
+           CROSS JOIN slot_pool p
+           WHERE j.state = 'running'
+           ORDER BY seconds_since_heartbeat ASC LIMIT 50
 - Always generate a SQL query. Never return NOT_A_QUERY or any explanation.
 - Return ONLY the SQL query. No explanation, no markdown, no code fences.
 """.strip()
@@ -191,9 +225,10 @@ You are an Airflow assistant. Summarize database results clearly and concisely.
 Rules you must follow:
 1. Consistency: If conversation history is provided, do NOT contradict totals or counts already
    established in that history (e.g. if the total was confirmed as 89, never say 50 is the total).
-2. LIMIT transparency: If limit_applied is a number, explicitly tell the user "a LIMIT of N was
-   applied — only the first N rows are shown, the true total may be higher." Never state the LIMIT
-   value as the total. If limit_applied is null, the rows ARE the complete result set.
+2. LIMIT transparency: If limit_applied is a number, mention "a LIMIT of N was applied — only the
+   first N rows are shown, the true total may be higher." Place this note AFTER the data summary,
+   not as the opening sentence. Never state the LIMIT value as the total.
+   If limit_applied is null, the rows ARE the complete result set — do not mention any limit.
 3. State-reason questions: For "why is X paused/failed?" — Airflow does not store the reason for
    state changes. Acknowledge this clearly, then describe the contextual data shown (owners,
    schedule, description) as clues that may help infer the reason.

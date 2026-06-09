@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import httpx
 
-from aria_plugin.adapters.base import AirflowAdapter
+from aria_plugin.adapters.base import AirflowAdapter, AirflowAuthError
 from aria_plugin.config import AssistantSettings
 from aria_plugin.models.dag_models import (
     DagInfo, DagRunInfo, DagRunState, TaskInstanceInfo, TaskInstanceState,
@@ -23,9 +23,17 @@ class AirflowRestAdapter(AirflowAdapter):
         token = user_token or self._token
         return {"Authorization": f"Bearer {token}"} if token else {}
 
+    def _raise_for_status(self, r: httpx.Response) -> None:
+        if r.status_code in (401, 403):
+            raise AirflowAuthError(
+                f"Airflow API returned HTTP {r.status_code} — your AIRFLOW_API_TOKEN is "
+                "invalid or expired. Please update the token in your .env file and restart."
+            )
+        self._raise_for_status(r)
+
     async def get_dag(self, dag_id: str) -> DagInfo:
         r = await self._client.get(f"/dags/{dag_id}", headers=self._headers())
-        r.raise_for_status()
+        self._raise_for_status(r)
         data = r.json()
         return DagInfo(
             dag_id=data["dag_id"],
@@ -39,12 +47,12 @@ class AirflowRestAdapter(AirflowAdapter):
 
     async def list_dags(self, limit: int = 100, offset: int = 0) -> list[DagInfo]:
         r = await self._client.get("/dags", params={"limit": limit, "offset": offset}, headers=self._headers())
-        r.raise_for_status()
+        self._raise_for_status(r)
         return [await self.get_dag(d["dag_id"]) for d in r.json().get("dags", [])]
 
     async def get_dag_run(self, dag_id: str, run_id: str) -> DagRunInfo:
         r = await self._client.get(f"/dags/{dag_id}/dagRuns/{run_id}", headers=self._headers())
-        r.raise_for_status()
+        self._raise_for_status(r)
         data = r.json()
         return DagRunInfo(
             dag_id=dag_id,
@@ -67,7 +75,7 @@ class AirflowRestAdapter(AirflowAdapter):
             params=params,
             headers=self._headers(),
         )
-        r.raise_for_status()
+        self._raise_for_status(r)
         return [
             DagRunInfo(
                 dag_id=dag_id,
@@ -84,7 +92,7 @@ class AirflowRestAdapter(AirflowAdapter):
             f"/dags/{dag_id}/dagRuns/{run_id}/taskInstances",
             headers=self._headers(),
         )
-        r.raise_for_status()
+        self._raise_for_status(r)
         return [
             TaskInstanceInfo(
                 dag_id=dag_id,
@@ -106,7 +114,7 @@ class AirflowRestAdapter(AirflowAdapter):
             f"/dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/logs/{try_number}",
             headers={**self._headers(), "Accept": "text/plain"},
         )
-        r.raise_for_status()
+        self._raise_for_status(r)
         return r.text
 
     async def trigger_dag_run(self, dag_id: str, conf: dict) -> DagRunInfo:

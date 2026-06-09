@@ -3,6 +3,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import datetime
 
+
+class AirflowAuthError(Exception):
+    """Raised when an Airflow API call fails due to a missing, invalid, or expired token."""
+
 from aria_plugin.models.dag_models import (
     DagInfo, DagRunInfo, DagRunComparison, DagRunStats, TaskInstanceInfo, TaskStats,
 )

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from functools import partial
 from typing import Any
 
-from aria_plugin.adapters.base import AirflowAdapter
+from aria_plugin.adapters.base import AirflowAdapter, AirflowAuthError
 from aria_plugin.models.dag_models import (
     DagInfo, DagRunInfo, DagRunState, TaskInstanceInfo, TaskInstanceState,
 )
@@ -188,88 +188,51 @@ class AirflowOrmAdapter(AirflowAdapter):
 
             # Tier 3 — internal REST API (works for remote log backends)
             try:
-                import time as _time
+                from aria_plugin.config import get_settings
                 api_base = conf.get("webserver", "base_url", fallback="http://localhost:8080").rstrip("/")
 
-                auth_header: str | None = None
-
-                # Priority 1: use a pre-configured API token from settings/env
-                try:
-                    from aria_plugin.config import get_settings
-                    configured = get_settings().airflow_api_token.get_secret_value()
-                    if configured:
-                        auth_header = f"Bearer {configured}"
-                        log.debug("[orm_adapter] using configured AIRFLOW_API_TOKEN")
-                except Exception:
-                    pass
-
-                # Priority 2: auto-generate a short-lived internal JWT
-                if not auth_header:
-                    try:
-                        from airflow.api_fastapi.auth.tokens import get_signing_args
-                        import jwt as pyjwt
-                        signing = get_signing_args()
-                        secret = signing.get("secret_key") or signing.get("key")
-                        audience = conf.get("api_auth", "jwt_audience", fallback="apache-airflow")
-                        algorithm = conf.get("api_auth", "jwt_algorithm", fallback="HS512")
-                        if algorithm == "GUESS":
-                            algorithm = "HS512"
-                        now = int(_time.time())
-
-                        # Airflow 3 validates 'sub' against its user DB — find a real admin login
-                        admin_login = "admin"
-                        try:
-                            from airflow.auth.managers.simple.db.models import SimpleAuthManagerUser
-                            from airflow.utils.session import create_session as _cs
-                            with _cs() as _s:
-                                _u = _s.query(SimpleAuthManagerUser).filter(
-                                    SimpleAuthManagerUser.role == "Admin"
-                                ).first() or _s.query(SimpleAuthManagerUser).first()
-                                if _u:
-                                    admin_login = _u.username
-                        except Exception:
-                            pass
-
-                        token = pyjwt.encode(
-                            {"sub": admin_login, "aud": audience, "iat": now, "exp": now + 60},
-                            secret,
-                            algorithm=algorithm,
-                        )
-                        auth_header = f"Bearer {token}"
-                        log.debug("[orm_adapter] generated internal JWT sub=%s alg=%s", admin_login, algorithm)
-                    except Exception as te:
-                        log.info("[orm_adapter] could not generate internal JWT: %s", te)
+                token = get_settings().airflow_api_token.get_secret_value()
+                if not token:
+                    raise AirflowAuthError(
+                        "AIRFLOW_API_TOKEN is not set in your .env file. "
+                        "Please add a valid Airflow API token and restart."
+                    )
 
                 import httpx as _httpx
-                for api_ver in ("v2",):  # v1 gone in Airflow 3
-                    url = (
-                        f"{api_base}/api/{api_ver}/dags/{dag_id}/dagRuns/{run_id}"
-                        f"/taskInstances/{task_id}/logs/{try_number}"
-                    )
-                    try:
-                        hdrs: dict = {"Accept": "application/json"}
-                        if auth_header:
-                            hdrs["Authorization"] = auth_header
-                        r = _httpx.get(url, headers=hdrs, timeout=10, verify=False)
-                        if r.is_success:
-                            try:
-                                data = r.json()
-                                # Airflow 3 log API returns {"content": "...", "continuation_token": ...}
-                                content = data.get("content") or data.get("log") or data.get("logs", "")
-                                if isinstance(content, list):
-                                    content = "\n".join(str(x) for x in content)
-                                if content and str(content).strip():
-                                    log.info("[orm_adapter] task log via REST API (%s): %s", api_ver, url)
-                                    return str(content)[-50_000:]
-                            except Exception:
-                                if r.text.strip():
-                                    log.info("[orm_adapter] task log via REST API (%s): %s", api_ver, url)
-                                    return r.text[-50_000:]
-                        else:
-                            body = r.text[:300].strip() if r.text else ""
-                            log.info("[orm_adapter] REST API %s returned HTTP %d for %s body=%r", api_ver, r.status_code, url, body)
-                    except Exception as http_exc:
-                        log.info("[orm_adapter] REST API %s request error: %s", api_ver, http_exc)
+                url = (
+                    f"{api_base}/api/v2/dags/{dag_id}/dagRuns/{run_id}"
+                    f"/taskInstances/{task_id}/logs/{try_number}"
+                )
+                hdrs = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
+                try:
+                    r = _httpx.get(url, headers=hdrs, timeout=10, verify=False)
+                    if r.status_code in (401, 403):
+                        raise AirflowAuthError(
+                            f"Airflow API returned HTTP {r.status_code} — your AIRFLOW_API_TOKEN is "
+                            "invalid or expired. Please update the token in your .env file and restart."
+                        )
+                    if r.is_success:
+                        try:
+                            data = r.json()
+                            content = data.get("content") or data.get("log") or data.get("logs", "")
+                            if isinstance(content, list):
+                                content = "\n".join(str(x) for x in content)
+                            if content and str(content).strip():
+                                log.info("[orm_adapter] task log via REST API: %s", url)
+                                return str(content)[-50_000:]
+                        except Exception:
+                            if r.text.strip():
+                                log.info("[orm_adapter] task log via REST API: %s", url)
+                                return r.text[-50_000:]
+                    else:
+                        body = r.text[:300].strip() if r.text else ""
+                        log.info("[orm_adapter] REST API returned HTTP %d for %s body=%r", r.status_code, url, body)
+                except AirflowAuthError:
+                    raise
+                except Exception as http_exc:
+                    log.info("[orm_adapter] REST API request error: %s", http_exc)
+            except AirflowAuthError:
+                raise
             except Exception as e:
                 log.info("[orm_adapter] REST API fallback failed: %s", e)
 
@@ -301,47 +264,26 @@ class AirflowOrmAdapter(AirflowAdapter):
 
             # Tier 2 — REST API /api/v2/dagSources/{dag_id}
             try:
-                import time as _time
                 import httpx as _httpx
                 from airflow.configuration import conf as af_conf
+                from aria_plugin.config import get_settings
                 api_base = af_conf.get("webserver", "base_url", fallback="http://localhost:8080").rstrip("/")
 
-                auth_header: str | None = None
-                try:
-                    from airflow.api_fastapi.auth.tokens import get_signing_args
-                    import jwt as pyjwt
-                    signing = get_signing_args()
-                    secret = signing.get("secret_key") or signing.get("key")
-                    audience = af_conf.get("api_auth", "jwt_audience", fallback="apache-airflow")
-                    algorithm = af_conf.get("api_auth", "jwt_algorithm", fallback="HS512")
-                    if algorithm == "GUESS":
-                        algorithm = "HS512"
-                    now = int(_time.time())
-                    admin_login = "admin"
-                    try:
-                        from airflow.auth.managers.simple.db.models import SimpleAuthManagerUser
-                        from airflow.utils.session import create_session as _cs
-                        with _cs() as _s:
-                            _u = _s.query(SimpleAuthManagerUser).filter(
-                                SimpleAuthManagerUser.role == "Admin"
-                            ).first() or _s.query(SimpleAuthManagerUser).first()
-                            if _u:
-                                admin_login = _u.username
-                    except Exception:
-                        pass
-                    token = pyjwt.encode(
-                        {"sub": admin_login, "aud": audience, "iat": now, "exp": now + 60},
-                        secret, algorithm=algorithm,
+                token = get_settings().airflow_api_token.get_secret_value()
+                if not token:
+                    raise AirflowAuthError(
+                        "AIRFLOW_API_TOKEN is not set in your .env file. "
+                        "Please add a valid Airflow API token and restart."
                     )
-                    auth_header = f"Bearer {token}"
-                except Exception as te:
-                    log.info("[orm_adapter] dag source: could not generate JWT: %s", te)
 
                 url = f"{api_base}/api/v2/dagSources/{dag_id}"
-                hdrs: dict = {"Accept": "application/json"}
-                if auth_header:
-                    hdrs["Authorization"] = auth_header
+                hdrs = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
                 r = _httpx.get(url, headers=hdrs, timeout=10, verify=False)
+                if r.status_code in (401, 403):
+                    raise AirflowAuthError(
+                        f"Airflow API returned HTTP {r.status_code} — your AIRFLOW_API_TOKEN is "
+                        "invalid or expired. Please update the token in your .env file and restart."
+                    )
                 if r.is_success:
                     try:
                         content = r.json().get("content", "")
@@ -352,6 +294,8 @@ class AirflowOrmAdapter(AirflowAdapter):
                         return str(content)[:30_000]
                 else:
                     log.info("[orm_adapter] dag source REST returned HTTP %d for %s", r.status_code, url)
+            except AirflowAuthError:
+                raise
             except Exception as e:
                 log.info("[orm_adapter] dag source REST fallback failed: %s", e)
 

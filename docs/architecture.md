@@ -105,6 +105,18 @@ Three layers protect all operations:
 2. **RBAC check** — Action endpoints (`/v1/actions`) verify the requesting user has the required Airflow role
 3. **Confirmation tokens** — Destructive actions (trigger, retry, clear) require a one-time token that expires in 300 seconds, preventing accidental execution
 
+### Airflow API Authentication
+
+All calls from ARIA to the Airflow REST API use a static Bearer token read from `AIRFLOW_API_TOKEN` in `.env`. No token is auto-generated at runtime.
+
+If the token is missing, invalid, or expired, ARIA returns a clear error message to the user rather than falling back to any internal credential. To resolve auth failures, update `AIRFLOW_API_TOKEN` in `.env` and restart Airflow.
+
+```
+AIRFLOW_API_TOKEN=<your_airflow_api_token>
+```
+
+The ORM adapter uses the same token for REST API calls (task logs, DAG source). Token decoding (for RBAC role extraction from the requesting user's JWT) is a separate read-only operation and does not generate new tokens.
+
 ## Session Management
 
 - **InMemorySessionStore** (default) — fast, no dependencies, lost on restart

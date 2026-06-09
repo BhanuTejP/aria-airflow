@@ -80,7 +80,20 @@ class BaseWorkflow:
         )
 
     def _error_partial(self, error: Exception, completed: list[str], failed_step: str = "") -> PartialResponse:
+        from aria_plugin.adapters.base import AirflowAuthError
         step = failed_step or (f"after_{completed[-1]}" if completed else "initialization")
+        if isinstance(error, AirflowAuthError):
+            return PartialResponse(
+                summary="Authentication error — Airflow API token issue",
+                answer=(
+                    f"**Authentication failed:** {error}\n\n"
+                    "To fix this, update `AIRFLOW_API_TOKEN` in your `.env` file with a valid token, "
+                    "then restart Airflow."
+                ),
+                confidence=ConfidenceLevel.LOW,
+                completed_steps=completed,
+                failed_step=step,
+            )
         return PartialResponse(
             summary="Partial result due to error",
             answer=f"Investigation partially completed. Error: {type(error).__name__}: {error}",

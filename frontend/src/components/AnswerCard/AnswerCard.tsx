@@ -4,6 +4,8 @@ import { EvidenceSection } from './EvidenceSection';
 import { RecommendationsSection } from './RecommendationsSection';
 import { SafeActionsSection } from './SafeActionsSection';
 import { FollowUpQuestions } from './FollowUpQuestions';
+import { CitationsSection } from './CitationsSection';
+import { DebugSection } from './DebugSection';
 
 interface Props {
   response: AssistantResponse;
@@ -29,7 +31,9 @@ export function AnswerCard({ response, sessionId, onFollowUp, onConfirmAction }:
         sessionId={sessionId}
         onConfirm={onConfirmAction}
       />
+      <CitationsSection citations={response.citations} />
       <FollowUpQuestions questions={response.follow_up_questions} onAsk={onFollowUp} />
+      <DebugSection debug={response.debug_metadata} />
     </div>
   );
 }

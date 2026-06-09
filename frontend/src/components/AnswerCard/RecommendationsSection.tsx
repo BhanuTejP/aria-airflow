@@ -1,4 +1,5 @@
 import type { Recommendation } from '../../types/responses';
+import { useUISettings } from '../../hooks/useUISettings';
 
 const PRIORITY_COLOR: Record<'high' | 'medium' | 'low', string> = {
   high: 'var(--color-error)',
@@ -11,7 +12,8 @@ interface Props {
 }
 
 export function RecommendationsSection({ recommendations }: Props) {
-  if (!recommendations.length) return null;
+  const { settings } = useUISettings();
+  if (!settings.showRecommendations || !recommendations.length) return null;
   return (
     <div style={{ marginTop: 10 }}>
       <strong style={{ fontSize: 12 }}>Recommendations</strong>

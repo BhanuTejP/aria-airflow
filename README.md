@@ -40,6 +40,7 @@ ARIA queries your live Airflow database, fetches task logs, and uses an LLM to g
 - **Analytics** — failure rates, SLA trends, slow tasks — in plain English
 - **Safe actions** — trigger, retry, or clear DAG runs with human-in-the-loop confirmation
 - **Any LLM** — works with OpenRouter (free tier available), Ollama (local), Groq, Together AI, or any OpenAI-compatible endpoint
+- **Display settings** — per-user toggles (confidence badge, evidence, recommendations, follow-up questions, citations, debug info) persisted in the browser; no restart needed
 
 ---
 
@@ -145,19 +146,58 @@ ARIA works with any OpenAI-compatible API. Change two env vars to switch provide
 
 ## Configuration
 
+**LLM**
+
 | Variable | Default | Description |
 |---|---|---|
 | `LLM_API_KEY` | — | API key for your LLM provider |
 | `LLM_BASE_URL` | `https://openrouter.ai/api/v1` | OpenAI-compatible endpoint |
 | `LLM_DEFAULT_MODEL` | `meta-llama/llama-3.1-8b-instruct:free` | Model name |
+| `ASSISTANT_MAX_CONTEXT_TOKENS` | `80000` | Max tokens sent to the LLM per request |
+
+**Airflow**
+
+| Variable | Default | Description |
+|---|---|---|
 | `AIRFLOW_ADAPTER` | `mock` | `mock` · `rest` · `orm` |
-| `AIRFLOW_BASE_URL` | `http://localhost:8080` | Airflow webserver URL (rest adapter) |
+| `AIRFLOW_BASE_URL` | `http://localhost:8080` | Airflow webserver URL (rest/orm adapter) |
+| `AIRFLOW_API_TOKEN` | — | Airflow REST API token (orm adapter) |
+
+**Sessions & storage**
+
+| Variable | Default | Description |
+|---|---|---|
 | `SESSION_STORE_BACKEND` | `memory` | `memory` · `redis` |
 | `REDIS_URL` | `redis://localhost:6379/0` | Redis URL (if using redis backend) |
-| `ASSISTANT_ENABLE_ACTIONS` | `true` | Enable trigger/retry/clear actions |
-| `OLLAMA_ENABLED` | `false` | Use local Ollama instead of API |
+| `ASSISTANT_SESSION_MAX_EXCHANGES` | `20` | Max conversation turns per session |
+| `ASSISTANT_SESSION_TTL_SECONDS` | `7200` | Session expiry in seconds |
 
-See `.env.example` for the full list.
+**Security**
+
+| Variable | Default | Description |
+|---|---|---|
+| `ASSISTANT_ENABLE_ACTIONS` | `true` | Enable trigger/retry/clear actions |
+| `ASSISTANT_ACTION_TOKEN_TTL_SECONDS` | `300` | Confirmation token expiry in seconds |
+
+**Response content**
+
+| Variable | Default | Description |
+|---|---|---|
+| `ASSISTANT_MAX_FOLLOW_UP_QUESTIONS` | `3` | Number of follow-up questions the LLM generates (1–5) |
+| `ASSISTANT_EVIDENCE_MAX_DETAIL_CHARS` | `2000` | Truncates log snippet detail fields to reduce payload size |
+| `ASSISTANT_SHOW_CITATIONS` | `true` | Set to `false` to skip citation generation and save LLM output tokens |
+| `ASSISTANT_CONFIDENCE_SCORING_ENABLED` | `true` | Set to `false` to skip the confidence scoring pass |
+
+**Ollama (local LLM)**
+
+| Variable | Default | Description |
+|---|---|---|
+| `OLLAMA_ENABLED` | `false` | Use local Ollama instead of API |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama server URL |
+| `OLLAMA_DEFAULT_MODEL` | — | Leave blank to auto-select the first available model |
+| `OLLAMA_MAX_TOKENS` | `1024` | Cap response length (lower = faster on CPU-only machines) |
+
+See `.env.example` for the full list with comments.
 
 ---
 

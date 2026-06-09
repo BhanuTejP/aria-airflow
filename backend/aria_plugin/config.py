@@ -56,6 +56,12 @@ class AssistantSettings(BaseSettings):
     ollama_default_model: str = Field(default="", validation_alias="OLLAMA_DEFAULT_MODEL")
     ollama_max_tokens: int = Field(default=1024, validation_alias="OLLAMA_MAX_TOKENS")
 
+    # Response content
+    max_follow_up_questions: int = Field(default=3, validation_alias="ASSISTANT_MAX_FOLLOW_UP_QUESTIONS")
+    evidence_max_detail_chars: int = Field(default=2000, validation_alias="ASSISTANT_EVIDENCE_MAX_DETAIL_CHARS")
+    show_citations: bool = Field(default=True, validation_alias="ASSISTANT_SHOW_CITATIONS")
+    confidence_scoring_enabled: bool = Field(default=True, validation_alias="ASSISTANT_CONFIDENCE_SCORING_ENABLED")
+
     # Dev
     dev_mode: bool = Field(default=False, validation_alias="ASSISTANT_DEV_MODE")
     log_level: str = Field(default="INFO", validation_alias="ASSISTANT_LOG_LEVEL")

@@ -5,6 +5,8 @@ You will receive redacted log snippets (secrets already removed). Your task:
 2. Extract the most relevant stack trace summary (if present).
 3. List detected patterns (timeout, connection error, import error, etc.).
 
+If log snippets are empty, truncated, or missing, do NOT infer or hallucinate errors. Set confidence to "low", set error_classification to "unknown", and state clearly in the answer that the log is incomplete or unavailable.
+
 Output this JSON schema:
 {
   "summary": "One sentence: what the log shows",

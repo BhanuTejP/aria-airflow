@@ -46,6 +46,11 @@ class Recommendation(BaseModel):
     rationale: str
 
 
+class AlternativeConsidered(BaseModel):
+    action: str
+    reason_not_chosen: str
+
+
 class SafeActionSpec(BaseModel):
     action_type: str
     label: str
@@ -144,7 +149,7 @@ class AnalyticsSummaryResponse(BaseAssistantResponse):
 class RecommendationResponse(BaseAssistantResponse):
     response_type: Literal[ResponseType.RECOMMENDATION] = ResponseType.RECOMMENDATION
     decision_rationale: str = ""
-    alternatives_considered: list[str] = Field(default_factory=list)
+    alternatives_considered: list[AlternativeConsidered] = Field(default_factory=list)
 
 
 class KnowledgeAnswerResponse(BaseAssistantResponse):

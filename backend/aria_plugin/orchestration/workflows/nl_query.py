@@ -5,8 +5,6 @@ import logging
 from functools import partial
 
 from aria_plugin.models.requests import PageContext
-
-log = logging.getLogger("assistant.nl_query")
 from aria_plugin.models.responses import (
     ConfidenceLevel, EvidenceItem, FactAnswerResponse, PartialResponse,
 )
@@ -16,6 +14,8 @@ from aria_plugin.orchestration.prompt_assembler import PromptAssembler
 from aria_plugin.orchestration.workflows.base import BaseWorkflow
 from aria_plugin.services import query_engine as qe
 from aria_plugin.services.llm.llm_service import LLMService
+
+log = logging.getLogger("assistant.nl_query")
 
 
 class NLQueryWorkflow(BaseWorkflow):

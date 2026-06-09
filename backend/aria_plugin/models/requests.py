@@ -14,7 +14,7 @@ class PageContext(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
-    session_id: str
+    session_id: str = Field(..., min_length=1, max_length=128)
     stream: bool = False
     model: str | None = None
 

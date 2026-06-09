@@ -3,7 +3,7 @@ from __future__ import annotations
 from aria_plugin.adapters.base import AirflowAdapter
 from aria_plugin.models.requests import PageContext
 from aria_plugin.models.responses import (
-    EvidenceItem, PartialResponse, Recommendation, RecommendationResponse,
+    AlternativeConsidered, EvidenceItem, PartialResponse, Recommendation, RecommendationResponse,
 )
 from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
 from aria_plugin.orchestration.output_validator import StructuredOutputValidator
@@ -85,6 +85,14 @@ class RecommendationWorkflow(BaseWorkflow):
                 Recommendation(text=r.get("text", ""), priority=r.get("priority", "medium"), rationale=r.get("rationale", ""))
                 for r in parsed.get("recommendations", [])
             ]
+            raw_alts = parsed.get("alternatives_considered", [])
+            alts = [
+                AlternativeConsidered(
+                    action=a.get("action", str(a)) if isinstance(a, dict) else str(a),
+                    reason_not_chosen=a.get("reason_not_chosen", "") if isinstance(a, dict) else "",
+                )
+                for a in raw_alts
+            ]
 
             return RecommendationResponse(
                 summary=parsed.get("summary", ""),
@@ -93,7 +101,7 @@ class RecommendationWorkflow(BaseWorkflow):
                 evidence=evidence,
                 recommendations=recs,
                 decision_rationale=parsed.get("decision_rationale", ""),
-                alternatives_considered=parsed.get("alternatives_considered", []),
+                alternatives_considered=alts,
                 follow_up_questions=parsed.get("follow_up_questions", []),
             )
         except Exception as exc:

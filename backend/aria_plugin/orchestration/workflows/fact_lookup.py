@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from aria_plugin.models.requests import PageContext
 from aria_plugin.models.responses import (
-    EvidenceItem, FactAnswerResponse, PartialResponse,
+    EntityRef, EvidenceItem, FactAnswerResponse, PartialResponse,
 )
 from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
 from aria_plugin.orchestration.output_validator import StructuredOutputValidator
@@ -91,11 +91,17 @@ class FactLookupWorkflow(BaseWorkflow):
             parsed = raw if isinstance(raw, dict) else self._validator.parse_or_repair(str(raw), "fact_lookup")
             confidence = self._scorer.score(parsed, evidence)
 
+            entities = [
+                EntityRef(type=e.get("type", "dag"), id=e.get("id", ""), display_name=e.get("display_name", ""))
+                for e in parsed.get("entities", [])
+                if isinstance(e, dict)
+            ]
             return FactAnswerResponse(
                 summary=parsed.get("summary", ""),
                 answer=parsed.get("answer", ""),
                 confidence=confidence,
                 evidence=evidence,
+                entities=entities,
                 follow_up_questions=parsed.get("follow_up_questions", []),
             )
         except Exception as exc:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 import httpx
 
 from aria_plugin.adapters.base import AirflowAdapter, AirflowAuthError
@@ -29,7 +31,7 @@ class AirflowRestAdapter(AirflowAdapter):
                 f"Airflow API returned HTTP {r.status_code} — your AIRFLOW_API_TOKEN is "
                 "invalid or expired. Please update the token in your .env file and restart."
             )
-        self._raise_for_status(r)
+        r.raise_for_status()
 
     async def get_dag(self, dag_id: str) -> DagInfo:
         r = await self._client.get(f"/dags/{dag_id}", headers=self._headers())
@@ -48,7 +50,18 @@ class AirflowRestAdapter(AirflowAdapter):
     async def list_dags(self, limit: int = 100, offset: int = 0) -> list[DagInfo]:
         r = await self._client.get("/dags", params={"limit": limit, "offset": offset}, headers=self._headers())
         self._raise_for_status(r)
-        return [await self.get_dag(d["dag_id"]) for d in r.json().get("dags", [])]
+        return [
+            DagInfo(
+                dag_id=d["dag_id"],
+                description=d.get("description", ""),
+                owners=d.get("owners", []),
+                tags=[t["name"] for t in d.get("tags", [])],
+                schedule=d.get("timetable_summary") or (d.get("schedule_interval") or {}).get("value"),
+                is_paused=d.get("is_paused", False),
+                fileloc=d.get("fileloc", ""),
+            )
+            for d in r.json().get("dags", [])
+        ]
 
     async def get_dag_run(self, dag_id: str, run_id: str) -> DagRunInfo:
         r = await self._client.get(f"/dags/{dag_id}/dagRuns/{run_id}", headers=self._headers())
@@ -66,7 +79,6 @@ class AirflowRestAdapter(AirflowAdapter):
     async def get_dag_runs(
         self, dag_id: str, limit: int = 25, start_date: datetime | None = None
     ) -> list[DagRunInfo]:
-        from datetime import datetime as _dt
         params: dict = {"limit": limit, "order_by": "-start_date"}
         if start_date:
             params["start_date_gte"] = start_date.isoformat()

@@ -82,7 +82,10 @@ class ContextResolver:
 
     def _extract_run_id(self, message: str) -> str | None:
         m = re.search(r'\brun[_\s]id[:\s=]+(\S+)', message, re.IGNORECASE)
-        return m.group(1) if m else None
+        if not m:
+            return None
+        value = m.group(1).strip("\"'.,;:")
+        return value or None
 
     def _extract_task_id(self, message: str) -> str | None:
         msg = message.lower()

@@ -3,6 +3,14 @@ from __future__ import annotations
 import re
 
 from aria_plugin.models.requests import PageContext
+from aria_plugin.models.responses import (
+    AnalyticsSummaryResponse, EvidenceItem, PartialResponse, RankedEntity, Recommendation,
+)
+from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
+from aria_plugin.orchestration.output_validator import StructuredOutputValidator
+from aria_plugin.orchestration.prompt_assembler import PromptAssembler
+from aria_plugin.orchestration.workflows.base import BaseWorkflow
+from aria_plugin.services.analytics_service import AnalyticsService
 
 
 _WORD_TO_NUM = {
@@ -93,14 +101,6 @@ def _parse_window_days(message: str, history: list[dict] | None = None) -> int:
                     return candidate
 
     return 7  # default to one week
-from aria_plugin.models.responses import (
-    AnalyticsSummaryResponse, EvidenceItem, PartialResponse, RankedEntity,
-)
-from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
-from aria_plugin.orchestration.output_validator import StructuredOutputValidator
-from aria_plugin.orchestration.prompt_assembler import PromptAssembler
-from aria_plugin.orchestration.workflows.base import BaseWorkflow
-from aria_plugin.services.analytics_service import AnalyticsService
 
 
 class AnalyticsWorkflow(BaseWorkflow):
@@ -166,6 +166,11 @@ class AnalyticsWorkflow(BaseWorkflow):
                 for i, s in enumerate(ranked[:10])
             ]
 
+            recs = [
+                Recommendation(text=r.get("text", ""), priority=r.get("priority", "medium"), rationale=r.get("rationale", ""))
+                for r in parsed.get("recommendations", [])
+                if isinstance(r, dict)
+            ]
             return AnalyticsSummaryResponse(
                 summary=parsed.get("summary", f"Analytics over {window_days} days"),
                 answer=parsed.get("answer", ""),
@@ -175,6 +180,7 @@ class AnalyticsWorkflow(BaseWorkflow):
                 ranked_entities=ranked_entities,
                 trend_direction=parsed.get("trend_direction", "stable"),
                 dominant_failure_patterns=parsed.get("dominant_failure_patterns", []),
+                recommendations=recs,
                 follow_up_questions=parsed.get("follow_up_questions", []),
             )
         except Exception as exc:

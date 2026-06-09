@@ -274,12 +274,14 @@ Reply with exactly one word: YES or NO.
 def build_needs_sql_prompt(message: str, history: list[dict] | None = None) -> tuple[str, str]:
     history_block = ""
     if history:
-        recent = history[-4:]
-        lines = "\n".join(
-            f"  {'Human' if i % 2 == 0 else 'Aria'}: {h.get('user', h.get('assistant', ''))}"
-            for i, h in enumerate(recent)
-        )
-        history_block = f"Recent conversation:\n{lines}\n\n"
+        parts: list[str] = []
+        for h in history[-4:]:
+            if h.get("user"):
+                parts.append(f"  Human: {h['user']}")
+            if h.get("assistant"):
+                parts.append(f"  Aria: {h['assistant']}")
+        if parts:
+            history_block = "Recent conversation:\n" + "\n".join(parts) + "\n\n"
     return _NEEDS_SQL_SYSTEM, f"{history_block}Question: {message}"
 
 
@@ -287,12 +289,14 @@ def build_sql_prompt(message: str, history: list[dict] | None = None) -> tuple[s
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     history_block = ""
     if history:
-        recent = history[-4:]  # last 2 exchanges
-        lines = "\n".join(
-            f"  {'Human' if i % 2 == 0 else 'Aria'}: {h.get('user', h.get('assistant', ''))}"
-            for i, h in enumerate(recent)
-        )
-        history_block = f"Recent conversation:\n{lines}\n"
+        parts: list[str] = []
+        for h in history[-4:]:
+            if h.get("user"):
+                parts.append(f"  Human: {h['user']}")
+            if h.get("assistant"):
+                parts.append(f"  Aria: {h['assistant']}")
+        if parts:
+            history_block = "Recent conversation:\n" + "\n".join(parts) + "\n"
     system = _SQL_SYSTEM.format(schema=AIRFLOW_SCHEMA, now=now, history_block=history_block)
     return system, message
 
@@ -305,12 +309,18 @@ def extract_sql(llm_response: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
+_MAX_SQL_ROWS = 500
+
+
 def execute_sql(sql: str) -> list[dict]:
+    sql_upper = sql.lstrip().upper()
+    if not sql_upper.startswith("SELECT") and not sql_upper.startswith("WITH"):
+        raise ValueError(f"Only SELECT queries are allowed; got: {sql[:80]}")
     from airflow.utils.session import create_session
     with create_session() as session:
         result = session.execute(__import__("sqlalchemy").text(sql))
         columns = list(result.keys())
-        return [dict(zip(columns, row)) for row in result.fetchall()]
+        return [dict(zip(columns, row)) for row in result.fetchmany(_MAX_SQL_ROWS)]
 
 
 def format_rows_as_bullets(rows: list[dict]) -> str:

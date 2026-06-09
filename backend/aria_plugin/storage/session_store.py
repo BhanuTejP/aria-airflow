@@ -40,9 +40,14 @@ class InMemorySessionStore(SessionStore):
         self._data: dict[str, dict] = {}
 
     def _ensure_session(self, session_id: str) -> dict:
+        now = time.time()
+        # Evict expired sessions to prevent unbounded memory growth.
+        expired = [sid for sid, d in self._data.items() if now - d.get("_ts", 0) > self._ttl]
+        for sid in expired:
+            del self._data[sid]
         if session_id not in self._data:
-            self._data[session_id] = {"_ts": time.time(), "history": [], "tokens": {}}
-        self._data[session_id]["_ts"] = time.time()
+            self._data[session_id] = {"_ts": now, "history": [], "tokens": {}}
+        self._data[session_id]["_ts"] = now
         return self._data[session_id]
 
     def get(self, session_id: str, key: str) -> object | None:

@@ -201,6 +201,7 @@ class RunInvestigationWorkflow(BaseWorkflow):
             evidence=all_evidence + [
                 EvidenceItem(fact=e.get("fact", ""), source=e.get("source", "log"))
                 for e in parsed.get("evidence", [])
+                if isinstance(e, dict)
             ],
             dag_id=primary["dag_id"],
             dag_run_id=primary["run_id"],

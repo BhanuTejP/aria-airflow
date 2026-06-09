@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from aria_plugin.models.requests import PageContext
 from aria_plugin.models.responses import (
-    EvidenceItem, LogAnalysisResponse, PartialResponse,
+    EvidenceItem, LogAnalysisResponse, PartialResponse, Recommendation,
 )
 from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
 from aria_plugin.orchestration.output_validator import StructuredOutputValidator
@@ -67,6 +67,11 @@ class LogAnalysisWorkflow(BaseWorkflow):
             parsed = raw if isinstance(raw, dict) else self._validator.parse_or_repair(str(raw), "log_analysis")
             confidence = self._scorer.score(parsed, evidence)
 
+            recs = [
+                Recommendation(text=r.get("text", ""), priority=r.get("priority", "medium"), rationale=r.get("rationale", ""))
+                for r in parsed.get("recommendations", [])
+                if isinstance(r, dict)
+            ]
             return LogAnalysisResponse(
                 summary=parsed.get("summary", ""),
                 answer=parsed.get("answer", ""),
@@ -75,6 +80,7 @@ class LogAnalysisWorkflow(BaseWorkflow):
                 detected_patterns=parsed.get("detected_patterns", []),
                 error_classification=parsed.get("error_classification", "unknown"),
                 stack_trace_summary=parsed.get("stack_trace_summary", ""),
+                recommendations=recs,
                 follow_up_questions=parsed.get("follow_up_questions", []),
             )
         except Exception as exc:

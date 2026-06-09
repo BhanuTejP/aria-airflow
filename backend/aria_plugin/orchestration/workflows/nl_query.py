@@ -51,14 +51,27 @@ class NLQueryWorkflow(BaseWorkflow):
                 system=system,
                 user_message=user_msg,
                 model=self._model,
-                max_tokens=1024,
+                max_tokens=2048,
             )
             completed.append("sql_generation")
+
+            # Empty raw_sql means the model was truncated or errored — not a concept question.
+            if not raw_sql.strip():
+                log.warning("[nl_query] SQL generation returned empty response (likely truncation)")
+                return FactAnswerResponse(
+                    summary="",
+                    answer="I wasn't able to generate a database query for that. Please try rephrasing your question.",
+                    confidence=ConfidenceLevel.LOW,
+                    evidence=[],
+                    entities=[],
+                    follow_up_questions=[],
+                )
+
             sql = qe.extract_sql(raw_sql)
             log.info("[nl_query] sql_extraction=%s raw=%r", "ok" if sql else "failed", raw_sql[:120])
 
             if sql is None:
-                # SQL extraction failed — genuine concept question or too-vague follow-up.
+                # Model responded but no SELECT found — genuine concept question or vague follow-up.
                 # History goes in the system prompt (not user message) to avoid small LLMs
                 # echoing the last "User:" line when it appears in the human turn.
                 log.info("[nl_query] no valid SQL, answering conversationally")

@@ -51,6 +51,9 @@ class AssistantSettings(BaseSettings):
     # Background poller (Phase 3): how often and how long to track an executed action's outcome.
     agentic_poll_interval_seconds: float = Field(default=5.0, validation_alias="ASSISTANT_AGENTIC_POLL_INTERVAL_SECONDS")
     agentic_poll_max_attempts: int = Field(default=12, validation_alias="ASSISTANT_AGENTIC_POLL_MAX_ATTEMPTS")
+    # Agentic engine (Phase 5): "builtin" (hand-rolled state machine) or "langgraph"
+    # (requires the [agentic] extra). Falls back to builtin if langgraph isn't installed.
+    agentic_engine: str = Field(default="builtin", validation_alias="ASSISTANT_AGENTIC_ENGINE")
 
     # Conversation
     session_max_exchanges: int = Field(default=20, validation_alias="ASSISTANT_SESSION_MAX_EXCHANGES")

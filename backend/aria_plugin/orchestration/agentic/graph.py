@@ -1,0 +1,188 @@
+"""LangGraph agentic engine (Phase 5, optional extra).
+
+Re-platforms the approval loop onto LangGraph: the "explicit approval turn" becomes
+LangGraph's ``interrupt()`` and cross-turn state lives in a checkpointer keyed by
+``session_id``. The graph is::
+
+    START → propose ──(approve)──▶ execute ─▶ END
+                   └──(reject)───▶ cancel  ─▶ END
+
+``propose`` raises an interrupt carrying the proposal prompt and suspends; the next
+turn resumes it with the user's decision (and the approval-turn user_id/permissions,
+so RBAC is re-enforced at execution). All node bodies delegate to ``AgenticOps`` —
+the same primitives the builtin engine uses — so behaviour is identical.
+
+Guardrails preserved: RBAC at execution (in ops.run_action), single-consume (the
+checkpoint completes after one resume), TTL (created_at checked on resume), allow-list
+(ops.run_action), audit/poller (ops.run_action). Importing this module requires
+``langgraph`` (the ``[agentic]`` extra).
+"""
+from __future__ import annotations
+
+import logging
+import time
+
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+
+from aria_plugin.models.actions import PendingAction
+from aria_plugin.models.requests import ChatRequest, PageContext
+from aria_plugin.models.responses import BaseAssistantResponse, parse_assistant_response
+from aria_plugin.orchestration.agentic.base import AgenticEngine
+from aria_plugin.orchestration.agentic.ops import AgenticOps
+from aria_plugin.orchestration.agentic.state import AgentState
+from aria_plugin.orchestration.confirmation_detector import classify_confirmation
+
+log = logging.getLogger("assistant.agentic")
+
+
+class LangGraphAgenticEngine(AgenticEngine):
+    def __init__(self, ops: AgenticOps) -> None:
+        super().__init__(ops)
+        self._checkpointer = MemorySaver()
+        self._graph = self._build_graph()
+
+    # ------------------------------- graph --------------------------------- #
+
+    def _build_graph(self):
+        ops = self.ops
+
+        async def propose(state: AgentState) -> dict:
+            # Suspends here on the proposing turn; on resume, returns the decision payload.
+            payload = interrupt(state["prompt"])
+            return {
+                "decision": payload.get("decision", "reject"),
+                "exec_user_id": payload.get("user_id", ""),
+                "exec_perms": payload.get("user_permissions", []),
+            }
+
+        def route(state: AgentState) -> str:
+            return "execute" if state.get("decision") == "approve" else "cancel"
+
+        async def execute(state: AgentState) -> dict:
+            pending = PendingAction(action_type=state["action_type"], targets=state["targets"])
+            resp = await ops.run_action(
+                pending, state["session_id"], state.get("exec_user_id", ""), state.get("exec_perms", []),
+            )
+            return {"response": resp.model_dump(), "executed_action_type": state["action_type"]}
+
+        async def cancel(state: AgentState) -> dict:
+            return {
+                "response": ops.fact("Okay, I won't make any changes.").model_dump(),
+                "executed_action_type": None,
+            }
+
+        g = StateGraph(AgentState)
+        g.add_node("propose", propose)
+        g.add_node("execute", execute)
+        g.add_node("cancel", cancel)
+        g.add_edge(START, "propose")
+        g.add_conditional_edges("propose", route, {"execute": "execute", "cancel": "cancel"})
+        g.add_edge("execute", END)
+        g.add_edge("cancel", END)
+        return g.compile(checkpointer=self._checkpointer)
+
+    def _config(self, session_id: str) -> dict:
+        return {"configurable": {"thread_id": session_id}}
+
+    async def _start(self, session_id: str, action_type: str, targets: list[dict], prompt: str) -> None:
+        """Run propose → interrupt; the suspended checkpoint holds the proposal."""
+        await self._graph.ainvoke(
+            {
+                "session_id": session_id,
+                "action_type": action_type,
+                "targets": targets,
+                "prompt": prompt,
+                "created_at": time.time(),
+            },
+            self._config(session_id),
+        )
+
+    async def _pending_snapshot(self, session_id: str):
+        try:
+            snap = await self._graph.aget_state(self._config(session_id))
+        except Exception:
+            return None
+        return snap if getattr(snap, "next", None) else None
+
+    async def _discard(self, session_id: str) -> None:
+        """Consume a paused proposal without acting on it (single-consume)."""
+        try:
+            await self._graph.ainvoke(Command(resume={"decision": "reject"}), self._config(session_id))
+        except Exception as exc:  # pragma: no cover - defensive
+            log.warning("[agentic/langgraph] discard failed session=%s: %s", session_id, exc)
+
+    # ------------------------------ interface ------------------------------ #
+
+    async def intercept(
+        self, request: ChatRequest, user_id: str, user_permissions: list[str]
+    ) -> tuple[BaseAssistantResponse, str | None] | None:
+        snap = await self._pending_snapshot(request.session_id)
+        if snap is None:
+            return None
+
+        # TTL parity: a stale proposal can't fire.
+        created = (snap.values or {}).get("created_at", 0.0)
+        if time.time() - created > self.ops.ctx.settings.action_token_ttl_seconds:
+            await self._discard(request.session_id)
+            return None
+
+        decision = classify_confirmation(request.message)
+        log.info("[agentic/langgraph] pending action present, confirmation=%s session=%s",
+                 decision, request.session_id)
+        config = self._config(request.session_id)
+
+        if decision == "reject":
+            result = await self._graph.ainvoke(Command(resume={"decision": "reject"}), config)
+            return parse_assistant_response(result["response"]), None
+
+        if decision == "approve":
+            result = await self._graph.ainvoke(
+                Command(resume={
+                    "decision": "approve",
+                    "user_id": user_id,
+                    "user_permissions": user_permissions,
+                }),
+                config,
+            )
+            return parse_assistant_response(result["response"]), result.get("executed_action_type")
+
+        # Unrelated → drop the proposal and fall through to normal routing.
+        await self._discard(request.session_id)
+        return None
+
+    async def maybe_propose(
+        self, request: ChatRequest, response: BaseAssistantResponse, user_permissions: list[str]
+    ) -> bool:
+        targets = await self.ops.build_retry_targets(response)
+        if not targets:
+            return False
+        action_type = "retry_failed"
+        note = self.ops.propose_permission_note(action_type, user_permissions)
+        if note is not None:
+            response.answer = f"{response.answer}\n\n{note}"
+            return False
+        prompt = self.ops.proposal_prompt(action_type, targets)
+        await self._start(request.session_id, action_type, targets, prompt)
+        response.answer = f"{response.answer}\n\n{prompt}"
+        log.info("[agentic/langgraph] parked pending %s targets=%d session=%s",
+                 action_type, len(targets), request.session_id)
+        return True
+
+    async def propose_safe_action(
+        self,
+        request: ChatRequest,
+        page_context: PageContext,
+        history: list[dict],
+        user_permissions: list[str],
+        effective_model: str,
+    ) -> tuple[BaseAssistantResponse, bool]:
+        res = await self.ops.resolve_safe_action(
+            request, page_context, history, user_permissions, effective_model
+        )
+        if not res.proceed:
+            return res.response, False
+        prompt = self.ops.proposal_prompt(res.action_type, res.targets)
+        await self._start(request.session_id, res.action_type, res.targets, prompt)
+        return self.ops.fact(prompt, summary="Action proposed"), True

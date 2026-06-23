@@ -31,6 +31,7 @@ dependencies = [
 
 [project.optional-dependencies]
 claude = ["anthropic>=0.36.0"]
+agentic = ["langgraph>=1.0,<2"]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",

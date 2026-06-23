@@ -1,0 +1,320 @@
+"""Shared agentic primitives used by both engines (Phase 5).
+
+Everything that is *not* the cross-turn pause lives here: target resolution,
+proposal copy, RBAC, action execution + immediate validation, background-poller
+launch, and the "did it work?" follow-up. Both ``BuiltinAgenticEngine`` and
+``LangGraphAgenticEngine`` orchestrate these — only the way the approval pause is
+modelled differs.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+
+from aria_plugin.models.actions import PendingAction
+from aria_plugin.models.requests import ChatRequest, PageContext
+from aria_plugin.models.responses import (
+    BaseAssistantResponse, ConfidenceLevel, FactAnswerResponse,
+    PartialResponse, PermissionDeniedResponse,
+)
+from aria_plugin.orchestration import action_poller, action_validator, agentic_actions
+from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
+from aria_plugin.orchestration.output_validator import StructuredOutputValidator
+from aria_plugin.orchestration.prompt_assembler import PromptAssembler
+from aria_plugin.orchestration.workflows.safe_action import SafeActionWorkflow
+
+log = logging.getLogger("assistant.agentic")
+
+
+@dataclass
+class SafeActionResolution:
+    """Outcome of resolving an explicit action request. Either proceed to a proposal
+    (proceed=True with action_type + targets) or return ``response`` directly."""
+    proceed: bool
+    action_type: str | None = None
+    targets: list[dict] | None = None
+    response: BaseAssistantResponse | None = None
+
+
+class AgenticOps:
+    def __init__(self, ctx) -> None:
+        self.ctx = ctx
+        # Components needed to build the SafeActionWorkflow for target resolution.
+        self._prompt_assembler = PromptAssembler(settings=ctx.settings)
+        self._output_validator = StructuredOutputValidator(llm_service=ctx.llm_service)
+        self._confidence_scorer = ConfidenceScorer()
+
+    # ------------------------------- helpers ------------------------------- #
+
+    @staticmethod
+    def fact(answer: str, summary: str = "") -> FactAnswerResponse:
+        return FactAnswerResponse(
+            summary=summary, answer=answer, confidence=ConfidenceLevel.NOT_APPLICABLE,
+        )
+
+    def make_safe_action_workflow(self, effective_model: str) -> SafeActionWorkflow:
+        ctx = self.ctx
+        return SafeActionWorkflow(
+            action_service=ctx.action_service,
+            task_service=ctx.task_service,
+            rbac=ctx.rbac,
+            session_store=ctx.session_store,
+            token_ttl_seconds=ctx.settings.action_token_ttl_seconds,
+            llm_service=ctx.llm_service,
+            prompt_assembler=self._prompt_assembler,
+            output_validator=self._output_validator,
+            confidence_scorer=self._confidence_scorer,
+            model=effective_model,
+        )
+
+    def proposal_prompt(self, action_type: str, targets: list[dict]) -> str:
+        """Pure proposal copy (no persistence). Used by both engines."""
+        spec = agentic_actions.get(action_type)
+        n_runs = len(targets)
+        n_tasks = sum(len(t["task_ids"]) for t in targets)
+        prompt = (
+            f"I can {spec.proposal_phrase} — {n_tasks} task(s) across {n_runs} run(s). "
+            "Want me to proceed? (yes / no)"
+        )
+        if spec.caution:
+            prompt = f"{spec.caution}\n\n{prompt}"
+        return prompt
+
+    def make_pending(self, session_id: str, action_type: str, targets: list[dict]) -> PendingAction:
+        spec = agentic_actions.get(action_type)
+        required = self.ctx.rbac.get_required_permission(action_type) or "can_edit_dag_run"
+        n_runs = len(targets)
+        n_tasks = sum(len(t["task_ids"]) for t in targets)
+        return PendingAction(
+            action_type=action_type,
+            targets=targets,
+            label=f"{spec.short_label} {n_tasks} failed task(s) across {n_runs} run(s)",
+            proposing_session=session_id,
+            requires_permission=required,
+        )
+
+    # --------------------------- target resolution ------------------------- #
+
+    async def build_retry_targets(self, response: BaseAssistantResponse) -> list[dict]:
+        """Exact {dag_id, run_id, task_ids} retry targets from a response. Prefers an
+        investigation's structured ``action_targets``; else resolves failed tasks per
+        nl_query ``query_rows`` (dag_id, run_id). Capped at 5 runs."""
+        action_targets = getattr(response, "action_targets", None)
+        if action_targets:
+            return [t for t in action_targets if t.get("run_id") and t.get("task_ids")][:5]
+
+        query_rows = getattr(response, "query_rows", None)
+        if not query_rows:
+            return []
+
+        seen: set[tuple[str, str]] = set()
+        targets: list[dict] = []
+        for r in query_rows:
+            dag_id = r.get("dag_id")
+            run_id = r.get("run_id")
+            if not dag_id or not run_id:
+                continue
+            key = (dag_id, run_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                failed = await self.ctx.task_service.get_failed_tasks(dag_id, run_id)
+            except Exception as exc:
+                log.warning("[agentic] could not resolve failed tasks for %s/%s: %s",
+                            dag_id, run_id, exc)
+                continue
+            task_ids = [t.task_id for t in failed]
+            if task_ids:
+                targets.append({"dag_id": dag_id, "run_id": run_id, "task_ids": task_ids})
+            if len(targets) >= 5:
+                break
+        return targets
+
+    async def resolve_safe_action(
+        self,
+        request: ChatRequest,
+        page_context: PageContext,
+        history: list[dict],
+        user_permissions: list[str],
+        effective_model: str,
+    ) -> SafeActionResolution:
+        """Resolve an explicit action request into a proposal or a terminal response."""
+        wf = self.make_safe_action_workflow(effective_model)
+        resolved = wf.resolve_action(request.message, page_context, history)
+        if isinstance(resolved, PartialResponse):
+            return SafeActionResolution(proceed=False, response=resolved)
+        action_type, dag_id, run_id = resolved
+
+        spec = agentic_actions.get(action_type)
+        if spec is None:
+            # Not an agentic action (e.g. trigger_dag) → legacy dry-run/token flow.
+            legacy = await wf.execute(
+                request.message, page_context, request.session_id, history,
+                user_permissions=user_permissions,
+            )
+            return SafeActionResolution(proceed=False, response=legacy)
+
+        # RBAC before any data fetch — approval does not bypass the permission check.
+        required = self.ctx.rbac.get_required_permission(action_type) or "can_edit_dag_run"
+        if not self.ctx.rbac.can_perform_action(action_type, user_permissions):
+            return SafeActionResolution(proceed=False, response=PermissionDeniedResponse(
+                summary="Permission denied",
+                answer=(
+                    f"You don't have permission to {action_type.replace('_', ' ')} "
+                    f"(requires '{required}'). Ask an operator with that role."
+                ),
+                required_permission=required,
+                user_roles=user_permissions,
+            ))
+
+        task_ids = await wf.failed_task_ids(dag_id, run_id)
+        if not task_ids:
+            return SafeActionResolution(proceed=False, response=self.fact(
+                f"There are no failed tasks to {spec.short_label} on {dag_id} (run {run_id})."
+            ))
+
+        targets = [{"dag_id": dag_id, "run_id": run_id, "task_ids": task_ids}]
+        return SafeActionResolution(proceed=True, action_type=action_type, targets=targets)
+
+    def propose_permission_note(self, action_type: str, user_permissions: list[str]) -> str | None:
+        """If the proposing user lacks the permission, return a 'who can' note; else None."""
+        if self.ctx.rbac.can_perform_action(action_type, user_permissions):
+            return None
+        required = self.ctx.rbac.get_required_permission(action_type) or "can_edit_dag_run"
+        return (
+            f"These failed runs can be acted on, but you don't have permission "
+            f"(requires '{required}'). Ask an operator with that role."
+        )
+
+    # ----------------------------- execution ------------------------------- #
+
+    async def run_action(
+        self, pending: PendingAction, session_id: str, user_id: str, user_permissions: list[str]
+    ) -> BaseAssistantResponse:
+        """Execute an approved action: RBAC re-check, allow-list guard, run via the
+        registry executor, cache + immediately validate, and launch the poller."""
+        ctx = self.ctx
+        if not ctx.rbac.can_perform_action(pending.action_type, user_permissions):
+            required = ctx.rbac.get_required_permission(pending.action_type) or "unknown"
+            return PermissionDeniedResponse(
+                summary="Permission denied",
+                answer=(
+                    f"You don't have permission to {pending.action_type.replace('_', ' ')}. "
+                    f"Required: {required}."
+                ),
+                required_permission=required,
+                user_roles=user_permissions,
+            )
+
+        spec = agentic_actions.get(pending.action_type)
+        if spec is None:
+            return self.fact(f"The action '{pending.action_type}' isn't supported yet.")
+        executor = getattr(ctx.action_service, spec.executor)
+
+        triggered_targets: list[dict] = []
+        failures: list[str] = []
+        for tgt in pending.targets:
+            dag_id = tgt.get("dag_id")
+            run_id = tgt.get("run_id")
+            task_ids = tgt.get("task_ids") or []
+            if not dag_id or not run_id or not task_ids:
+                continue
+            try:
+                await executor(dag_id, run_id, task_ids)
+                triggered_targets.append({"dag_id": dag_id, "run_id": run_id, "task_ids": list(task_ids)})
+            except Exception as exc:
+                log.error("[agentic] %s failed for %s/%s: %s", spec.action_type, dag_id, run_id, exc)
+                failures.append(f"{dag_id}: {exc}")
+
+        triggered = [t["dag_id"] for t in triggered_targets]
+        if triggered and not failures:
+            answer = f"{spec.gerund}… ✅ Triggered {spec.short_label} on {', '.join(triggered)}."
+        elif triggered and failures:
+            answer = (
+                f"Triggered {spec.short_label} on {', '.join(triggered)}. "
+                f"Could not {spec.short_label}: {'; '.join(failures)}."
+            )
+        elif failures:
+            answer = f"Couldn't trigger the {spec.short_label}: {'; '.join(failures)}."
+        else:
+            return self.fact(
+                f"There was nothing to {spec.short_label} — no failed tasks resolved for the proposed action.",
+                summary="Action executed",
+            )
+
+        ctx.session_store.set(session_id, "last_executed_action", {
+            "action_type": pending.action_type,
+            "targets": triggered_targets,
+            "executed_at": time.time(),
+        })
+
+        try:
+            result = await action_validator.validate_retry_targets(ctx.task_service, triggered_targets)
+            note = result.trigger_note()
+            if note:
+                answer += f"\n\n{note}."
+        except Exception as exc:
+            log.warning("[agentic] immediate validation failed: %s", exc)
+        answer += "\n\nI'll confirm the outcome — ask \"did it work?\" in a moment, or I can check now."
+
+        stream_session = self._spawn_poller(session_id, user_id, triggered_targets)
+        resp = self.fact(answer, summary="Action executed")
+        resp.action_stream_session = stream_session
+        return resp
+
+    def _spawn_poller(self, session_id: str, user_id: str, targets: list[dict]) -> str | None:
+        hub = getattr(self.ctx, "action_progress_hub", None)
+        if hub is None:
+            return None
+        hub.start(session_id, user_id)
+        coro = action_poller.poll_action(
+            task_service=self.ctx.task_service,
+            dag_run_service=self.ctx.dag_run_service,
+            session_store=self.ctx.session_store,
+            hub=hub,
+            session_id=session_id,
+            targets=targets,
+            interval=self.ctx.settings.agentic_poll_interval_seconds,
+            max_attempts=self.ctx.settings.agentic_poll_max_attempts,
+        )
+        try:
+            task = asyncio.create_task(coro)
+        except RuntimeError:
+            coro.close()
+            return None
+        tasks = getattr(self.ctx, "background_tasks", None)
+        if tasks is not None:
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        return session_id
+
+    # ------------------------------ followup ------------------------------- #
+
+    async def followup(self, request: ChatRequest) -> BaseAssistantResponse:
+        ctx = self.ctx
+        last = ctx.session_store.get(request.session_id, "last_executed_action")
+        if not last:
+            return self.fact(
+                "I don't have a recent action to check on. Ask me to investigate a failed "
+                "run and I can retry it, then I'll be able to report how it went."
+            )
+        targets = last.get("targets", [])
+        action_label = (last.get("action_type") or "action").replace("_", " ")
+
+        cached = ctx.session_store.get(request.session_id, action_poller.OUTCOME_KEY)
+        if cached and cached.get("resolved") and cached.get("summary"):
+            return self.fact(
+                f"Outcome of the {action_label} you approved:\n\n{cached['summary']}",
+                summary="Action outcome",
+            )
+
+        report = await action_validator.summarize_followup(
+            ctx.task_service, ctx.dag_run_service, targets
+        )
+        return self.fact(
+            f"Outcome of the {action_label} you approved:\n\n{report}",
+            summary="Action outcome",
+        )

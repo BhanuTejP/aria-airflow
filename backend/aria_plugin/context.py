@@ -44,6 +44,9 @@ class AppContext:
     # Strong refs to in-flight background pollers so they aren't garbage-collected
     # mid-run (asyncio only holds weak refs to tasks).
     background_tasks: set = field(default_factory=set)
+    # The agentic engine (builtin | langgraph). Built once and shared so its
+    # checkpointer/pending state survives across the per-request dispatcher.
+    agentic_engine: object | None = None
 
 
 async def build_app_context(settings: AssistantSettings) -> AppContext:
@@ -80,7 +83,7 @@ async def build_app_context(settings: AssistantSettings) -> AppContext:
     rbac = RBACService()
     llm_service = LLMService(settings=settings)
 
-    return AppContext(
+    ctx = AppContext(
         settings=settings,
         airflow_adapter=adapter,
         dag_service=DagService(adapter=adapter),
@@ -99,3 +102,9 @@ async def build_app_context(settings: AssistantSettings) -> AppContext:
         rbac=rbac,
         action_progress_hub=ActionProgressHub(),
     )
+
+    # Build the agentic engine once (its checkpointer/pending state must outlive the
+    # per-request dispatcher). Needs the assembled ctx, so it's wired here at the end.
+    from aria_plugin.orchestration.agentic import build_engine
+    ctx.agentic_engine = build_engine(ctx)
+    return ctx

@@ -140,7 +140,7 @@ async def test_build_targets_from_query_rows_resolves_failed_tasks():
         ],
     )
 
-    targets = await disp._build_retry_targets(resp)
+    targets = await disp._agentic.ops.build_retry_targets(resp)
 
     assert targets == [
         {"dag_id": "etl", "run_id": "r1", "task_ids": ["t1", "t2"]},

@@ -40,5 +40,5 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
-# Build artifacts inside plugin static dir — committed intentionally
-!backend/assistant_plugin/static/
+# Frontend build output — rebuilt dynamically, not committed
+backend/aria_plugin/static/

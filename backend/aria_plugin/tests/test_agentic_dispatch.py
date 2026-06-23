@@ -189,13 +189,13 @@ async def test_execute_pending_denied_without_permission():
 async def test_execute_pending_rejects_non_allowlisted_action():
     ctx = _make_ctx()
     disp = _dispatcher(ctx)
-    # Even with the permission, only retry_failed executes in Phase 1.
+    # trigger_dag has an RBAC mapping (so it passes the permission check) but is not in
+    # the agentic registry → refused by the allow-list guard at execution.
     pending = PendingAction(
-        action_type="clear_downstream",
+        action_type="trigger_dag",
         targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
     )
-    # grant the perm clear_downstream maps to so we isolate the allow-list guard
-    resp = await disp._execute_pending(pending, "s1", "u1", ["can_edit_dag_run"])
+    resp = await disp._execute_pending(pending, "s1", "u1", ["can_create_dag_run"])
 
     assert isinstance(resp, FactAnswerResponse)
     assert "isn't supported" in resp.answer
@@ -389,6 +389,108 @@ async def test_followup_reports_outcome_per_target():
     assert "✅ 1 succeeded (a)" in resp.answer
     assert "❌ 1 still failing (b)" in resp.answer
     assert "run is running" in resp.answer
+
+
+# ----------------------- Phase 4: clear_downstream ------------------------ #
+
+async def test_execute_pending_clear_downstream_calls_clear_executor():
+    ctx = _make_ctx()
+    ctx.action_service.execute_clear_downstream = AsyncMock(return_value=True)
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="clear_downstream",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a", "b"]}],
+        requires_permission="can_edit_dag_run",
+    )
+
+    resp = await disp._execute_pending(pending, "s1", "u1", EDIT_PERM)
+
+    ctx.action_service.execute_clear_downstream.assert_awaited_once_with("etl", "r1", ["a", "b"])
+    ctx.action_service.execute_retry.assert_not_awaited()
+    assert "Clearing" in resp.answer and "clear & re-run downstream" in resp.answer
+    await _drain(ctx)
+
+
+async def test_propose_safe_action_clear_builds_proposal_with_caution():
+    from aria_plugin.models.requests import PageContext
+    ctx = _make_ctx()
+    ctx.task_service.get_failed_tasks = AsyncMock(
+        return_value=[SimpleNamespace(task_id="t1"), SimpleNamespace(task_id="t2")]
+    )
+    disp = _dispatcher(ctx)
+    req = ChatRequest(message="clear the downstream tasks for that run", session_id="s1")
+    pc = PageContext(dag_id="etl", dag_run_id="r1")
+
+    resp, proposed = await disp._propose_safe_action(req, pc, [], EDIT_PERM, "m")
+
+    assert proposed is True
+    assert "downstream" in resp.answer.lower()
+    assert "yes / no" in resp.answer
+    pending = ctx.session_store.get_pending_action("s1")
+    assert pending["action_type"] == "clear_downstream"
+    assert pending["targets"] == [{"dag_id": "etl", "run_id": "r1", "task_ids": ["t1", "t2"]}]
+
+
+async def test_propose_safe_action_denied_without_permission():
+    from aria_plugin.models.requests import PageContext
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    req = ChatRequest(message="clear downstream tasks", session_id="s1")
+    pc = PageContext(dag_id="etl", dag_run_id="r1")
+
+    resp, proposed = await disp._propose_safe_action(req, pc, [], user_permissions=[], effective_model="m")
+
+    assert proposed is False
+    assert isinstance(resp, PermissionDeniedResponse)
+    # never reaches the failed-task fetch when permission is missing
+    ctx.task_service.get_failed_tasks.assert_not_awaited()
+    assert ctx.session_store.get_pending_action("s1") is None
+
+
+async def test_propose_safe_action_partial_when_no_context():
+    from aria_plugin.models.requests import PageContext
+    from aria_plugin.models.responses import PartialResponse
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    req = ChatRequest(message="retry the failed tasks", session_id="s1")
+    pc = PageContext()  # no dag_id / run_id, no history
+
+    resp, proposed = await disp._propose_safe_action(req, pc, [], EDIT_PERM, "m")
+
+    assert proposed is False
+    assert isinstance(resp, PartialResponse)
+
+
+async def test_dispatch_safe_action_proposes_when_flag_on():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    routing = SimpleNamespace(intent="safe_action", routing_source="keyword_rule", confidence=1.0)
+    disp._intent_router.classify = AsyncMock(return_value=routing)
+    disp._run_workflow = AsyncMock(side_effect=AssertionError("flag-on safe_action must not hit the legacy workflow"))
+    disp._propose_safe_action = AsyncMock(
+        return_value=(FactAnswerResponse(summary="", answer="I can clear… proceed? (yes / no)"), True)
+    )
+
+    req = ChatRequest(message="clear downstream tasks", session_id="s1")
+    resp = await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM)
+
+    assert "yes / no" in resp.answer
+    disp._propose_safe_action.assert_awaited_once()
+
+
+async def test_dispatch_safe_action_uses_legacy_workflow_when_flag_off():
+    ctx = _make_ctx(agentic=False)
+    disp = _dispatcher(ctx)
+    routing = SimpleNamespace(intent="safe_action", routing_source="keyword_rule", confidence=1.0)
+    disp._intent_router.classify = AsyncMock(return_value=routing)
+    sentinel = FactAnswerResponse(summary="", answer="legacy token path")
+    disp._run_workflow = AsyncMock(return_value=sentinel)
+
+    req = ChatRequest(message="retry the failed tasks", session_id="s1")
+    resp = await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM)
+
+    assert resp.answer == "legacy token path"
+    disp._run_workflow.assert_awaited_once()
 
 
 async def test_dispatch_flag_off_ignores_pending_action():

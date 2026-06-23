@@ -14,7 +14,7 @@ from aria_plugin.models.responses import (
     BaseAssistantResponse, ConfidenceLevel, DebugMetadata, FactAnswerResponse,
     PartialResponse, PermissionDeniedResponse,
 )
-from aria_plugin.orchestration import action_poller, action_validator
+from aria_plugin.orchestration import action_poller, action_validator, agentic_actions
 from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
 from aria_plugin.orchestration.confirmation_detector import classify_confirmation
 from aria_plugin.orchestration.context_resolver import ContextResolver
@@ -108,6 +108,22 @@ class WorkflowDispatcher:
                     page_context=enriched,
                 )
             workflow_intent = "nl_query"
+
+        # safe_action: when agentic actions are on, an explicit action request goes
+        # through the conversational propose → approve → execute → poll machine instead
+        # of the legacy dry-run/confirmation-token path.
+        if routing.intent == "safe_action" and self._ctx.settings.agentic_actions_enabled:
+            response, proposed = await self._propose_safe_action(
+                request, enriched, history, user_permissions or [], effective_model
+            )
+            return await self._finalize(
+                request, response, user_id, start,
+                intent="safe_action",
+                routing_source=routing.routing_source,
+                routing_confidence=routing.confidence,
+                page_context=enriched,
+                action_recommended=proposed,
+            )
 
         response = await self._run_workflow(workflow_intent, request, enriched, history, user_permissions or [], effective_model)
 
@@ -279,14 +295,7 @@ class WorkflowDispatcher:
             return await wf.execute(msg, pc, sid, hist)
 
         if intent == "safe_action":
-            wf = SafeActionWorkflow(
-                action_service=ctx.action_service,
-                task_service=ctx.task_service,
-                rbac=ctx.rbac,
-                session_store=ctx.session_store,
-                token_ttl_seconds=ctx.settings.action_token_ttl_seconds,
-                **wf_args,
-            )
+            wf = self._make_safe_action_workflow(effective_model)
             return await wf.execute(msg, pc, sid, hist, user_permissions=user_permissions)
 
         wf = FactLookupWorkflow(
@@ -297,11 +306,9 @@ class WorkflowDispatcher:
         return await wf.execute(msg, pc, sid, hist)
 
     # ------------------------------------------------------------------ #
-    # Agentic approval workflow (Phase 1: retry_failed only, flag-gated)  #
+    # Agentic approval workflow (flag-gated). Allow-listed action types live in
+    # orchestration/agentic_actions.REGISTRY.                                    #
     # ------------------------------------------------------------------ #
-
-    # Action type → RBAC permission, plus the Phase-1 allow-list of executable actions.
-    _AGENTIC_ALLOW_LIST = frozenset({"retry_failed"})
 
     async def _intercept_pending_action(
         self, request: ChatRequest, user_id: str, user_permissions: list[str]
@@ -351,9 +358,11 @@ class WorkflowDispatcher:
                 user_roles=user_permissions,
             )
 
-        # Allow-list guard (defense in depth — Phase 1 only executes retry_failed).
-        if pending.action_type not in self._AGENTIC_ALLOW_LIST:
+        # Allow-list guard (defense in depth — only registry actions can execute).
+        spec = agentic_actions.get(pending.action_type)
+        if spec is None:
             return self._fact(f"The action '{pending.action_type}' isn't supported yet.")
+        executor = getattr(self._ctx.action_service, spec.executor)
 
         triggered_targets: list[dict] = []
         failures: list[str] = []
@@ -364,25 +373,25 @@ class WorkflowDispatcher:
             if not dag_id or not run_id or not task_ids:
                 continue
             try:
-                await self._ctx.action_service.execute_retry(dag_id, run_id, task_ids)
+                await executor(dag_id, run_id, task_ids)
                 triggered_targets.append({"dag_id": dag_id, "run_id": run_id, "task_ids": list(task_ids)})
             except Exception as exc:
-                log.error("[dispatcher] retry failed for %s/%s: %s", dag_id, run_id, exc)
+                log.error("[dispatcher] %s failed for %s/%s: %s", spec.action_type, dag_id, run_id, exc)
                 failures.append(f"{dag_id}: {exc}")
 
         triggered = [t["dag_id"] for t in triggered_targets]
         if triggered and not failures:
-            answer = f"Retrying… ✅ Triggered retry on {', '.join(triggered)}."
+            answer = f"{spec.gerund}… ✅ Triggered {spec.short_label} on {', '.join(triggered)}."
         elif triggered and failures:
             answer = (
-                f"Triggered retry on {', '.join(triggered)}. "
-                f"Could not retry: {'; '.join(failures)}."
+                f"Triggered {spec.short_label} on {', '.join(triggered)}. "
+                f"Could not {spec.short_label}: {'; '.join(failures)}."
             )
         elif failures:
-            answer = f"Couldn't trigger the retry: {'; '.join(failures)}."
+            answer = f"Couldn't trigger the {spec.short_label}: {'; '.join(failures)}."
         else:
             return self._fact(
-                "There was nothing to retry — no failed tasks resolved for the proposed action.",
+                f"There was nothing to {spec.short_label} — no failed tasks resolved for the proposed action.",
                 summary="Action executed",
             )
 
@@ -497,30 +506,104 @@ class WorkflowDispatcher:
             )
             return False
 
+        prompt = self._store_proposal(request.session_id, action_type, targets)
+        response.answer = f"{response.answer}\n\n{prompt}"
+        return True
+
+    def _store_proposal(self, session_id: str, action_type: str, targets: list[dict]) -> str:
+        """Park a PendingAction for an allow-listed action and return the approval
+        prompt (with any action-specific caution copy prepended)."""
+        spec = agentic_actions.get(action_type)
+        required = self._ctx.rbac.get_required_permission(action_type) or "can_edit_dag_run"
         n_runs = len(targets)
         n_tasks = sum(len(t["task_ids"]) for t in targets)
-        label = f"Retry {n_tasks} failed task(s) across {n_runs} run(s)"
         pending = PendingAction(
             action_type=action_type,
             targets=targets,
-            label=label,
-            proposing_session=request.session_id,
+            label=f"{spec.short_label} {n_tasks} failed task(s) across {n_runs} run(s)",
+            proposing_session=session_id,
             requires_permission=required,
         )
         self._ctx.session_store.set_pending_action(
-            request.session_id,
+            session_id,
             pending.model_dump(),
             ttl_seconds=self._ctx.settings.action_token_ttl_seconds,
         )
-        response.answer = (
-            f"{response.answer}\n\nI can retry the failed task(s) across these "
-            f"{n_runs} run(s). Want me to proceed? (yes / no)"
+        prompt = (
+            f"I can {spec.proposal_phrase} — {n_tasks} task(s) across {n_runs} run(s). "
+            "Want me to proceed? (yes / no)"
         )
+        if spec.caution:
+            prompt = f"{spec.caution}\n\n{prompt}"
         log.info(
-            "[dispatcher] parked pending retry_failed targets=%d session=%s",
-            n_runs, request.session_id,
+            "[dispatcher] parked pending %s targets=%d session=%s",
+            action_type, n_runs, session_id,
         )
-        return True
+        return prompt
+
+    def _make_safe_action_workflow(self, effective_model: str) -> SafeActionWorkflow:
+        ctx = self._ctx
+        return SafeActionWorkflow(
+            action_service=ctx.action_service,
+            task_service=ctx.task_service,
+            rbac=ctx.rbac,
+            session_store=ctx.session_store,
+            token_ttl_seconds=ctx.settings.action_token_ttl_seconds,
+            llm_service=ctx.llm_service,
+            prompt_assembler=self._prompt_assembler,
+            output_validator=self._output_validator,
+            confidence_scorer=self._confidence_scorer,
+            model=effective_model,
+        )
+
+    async def _propose_safe_action(
+        self,
+        request: ChatRequest,
+        page_context: PageContext,
+        history: list[dict],
+        user_permissions: list[str],
+        effective_model: str,
+    ) -> tuple[BaseAssistantResponse, bool]:
+        """Turn an explicit action request into an agentic proposal (yes/no approval).
+        Returns (response, proposed). Falls back to the legacy confirmation-token path
+        for non-allow-listed actions (e.g. trigger_dag)."""
+        wf = self._make_safe_action_workflow(effective_model)
+        resolved = wf.resolve_action(request.message, page_context, history)
+        if isinstance(resolved, PartialResponse):
+            return resolved, False
+        action_type, dag_id, run_id = resolved
+
+        spec = agentic_actions.get(action_type)
+        if spec is None:
+            # Not an agentic action (e.g. trigger_dag) → legacy dry-run/token flow.
+            legacy = await wf.execute(
+                request.message, page_context, request.session_id, history,
+                user_permissions=user_permissions,
+            )
+            return legacy, False
+
+        # RBAC before any data fetch — approval does not bypass the permission check.
+        required = self._ctx.rbac.get_required_permission(action_type) or "can_edit_dag_run"
+        if not self._ctx.rbac.can_perform_action(action_type, user_permissions):
+            return PermissionDeniedResponse(
+                summary="Permission denied",
+                answer=(
+                    f"You don't have permission to {action_type.replace('_', ' ')} "
+                    f"(requires '{required}'). Ask an operator with that role."
+                ),
+                required_permission=required,
+                user_roles=user_permissions,
+            ), False
+
+        task_ids = await wf.failed_task_ids(dag_id, run_id)
+        if not task_ids:
+            return self._fact(
+                f"There are no failed tasks to {spec.short_label} on {dag_id} (run {run_id})."
+            ), False
+
+        targets = [{"dag_id": dag_id, "run_id": run_id, "task_ids": task_ids}]
+        prompt = self._store_proposal(request.session_id, action_type, targets)
+        return self._fact(prompt, summary="Action proposed"), True
 
     async def _build_retry_targets(
         self, response: BaseAssistantResponse

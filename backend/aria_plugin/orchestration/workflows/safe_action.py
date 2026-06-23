@@ -47,14 +47,16 @@ class SafeActionWorkflow(BaseWorkflow):
         self._session_store = session_store
         self._token_ttl = token_ttl_seconds
 
-    async def execute(
+    def resolve_action(
         self,
         message: str,
         page_context: PageContext,
-        session_id: str,
         history: list[dict],
-        user_permissions: list[str] | None = None,
-    ) -> ActionPlanResponse | ConfirmationRequiredResponse | PermissionDeniedResponse | PartialResponse:
+    ) -> tuple[str, str, str | None] | PartialResponse:
+        """Resolve (action_type, dag_id, run_id) from the message and context, or a
+        PartialResponse asking for the missing piece. Does no data fetch — callers
+        check RBAC before resolving failed tasks. Shared by the legacy confirmation-token
+        path (``execute``) and the agentic dispatcher proposal."""
         action_type = _detect_action_type(message)
         dag_id = page_context.dag_id or self._dag_id_from_history(history)
         run_id = page_context.dag_run_id or self._run_id_from_history(history)
@@ -68,6 +70,24 @@ class SafeActionWorkflow(BaseWorkflow):
                 f"I need a run_id to {action_type.replace('_', ' ')}. "
                 "Mention the run ID or navigate to a specific DAG run."
             )
+        return action_type, dag_id, run_id
+
+    async def failed_task_ids(self, dag_id: str, run_id: str) -> list[str]:
+        failed = await self._task_svc.get_failed_tasks(dag_id, run_id)
+        return [t.task_id for t in failed]
+
+    async def execute(
+        self,
+        message: str,
+        page_context: PageContext,
+        session_id: str,
+        history: list[dict],
+        user_permissions: list[str] | None = None,
+    ) -> ActionPlanResponse | ConfirmationRequiredResponse | PermissionDeniedResponse | PartialResponse:
+        resolved = self.resolve_action(message, page_context, history)
+        if isinstance(resolved, PartialResponse):
+            return resolved
+        action_type, dag_id, run_id = resolved
 
         perms = user_permissions or []
 
@@ -83,12 +103,10 @@ class SafeActionWorkflow(BaseWorkflow):
         completed: list[str] = []
         try:
             if action_type == "retry_failed":
-                failed = await self._task_svc.get_failed_tasks(dag_id, run_id)
-                task_ids = [t.task_id for t in failed]
+                task_ids = await self.failed_task_ids(dag_id, run_id)
                 plan = await self._action_svc.dry_run_retry(dag_id, run_id, task_ids)
             elif action_type == "clear_downstream":
-                failed = await self._task_svc.get_failed_tasks(dag_id, run_id)
-                task_ids = [t.task_id for t in failed]
+                task_ids = await self.failed_task_ids(dag_id, run_id)
                 plan = await self._action_svc.dry_run_clear_downstream(dag_id, run_id, task_ids)
             else:
                 plan = await self._action_svc.dry_run_retry(dag_id, run_id, [])

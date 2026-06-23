@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, field
 
 from aria_plugin.adapters.base import AirflowAdapter
 from aria_plugin.config import AssistantSettings
+from aria_plugin.orchestration.action_progress import ActionProgressHub
 from aria_plugin.security.rbac import RBACService
 from aria_plugin.security.secrets_redactor import SecretsRedactor
 from aria_plugin.services.action_service import ActionService
@@ -38,6 +40,10 @@ class AppContext:
     prompt_cache: PromptCache
     secrets_redactor: SecretsRedactor
     rbac: RBACService
+    action_progress_hub: ActionProgressHub
+    # Strong refs to in-flight background pollers so they aren't garbage-collected
+    # mid-run (asyncio only holds weak refs to tasks).
+    background_tasks: set = field(default_factory=set)
 
 
 async def build_app_context(settings: AssistantSettings) -> AppContext:
@@ -91,4 +97,5 @@ async def build_app_context(settings: AssistantSettings) -> AppContext:
         prompt_cache=PromptCache(),
         secrets_redactor=secrets_redactor,
         rbac=rbac,
+        action_progress_hub=ActionProgressHub(),
     )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
@@ -13,7 +14,7 @@ from aria_plugin.models.responses import (
     BaseAssistantResponse, ConfidenceLevel, DebugMetadata, FactAnswerResponse,
     PartialResponse, PermissionDeniedResponse,
 )
-from aria_plugin.orchestration import action_validator
+from aria_plugin.orchestration import action_poller, action_validator
 from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
 from aria_plugin.orchestration.confirmation_detector import classify_confirmation
 from aria_plugin.orchestration.context_resolver import ContextResolver
@@ -54,7 +55,7 @@ class WorkflowDispatcher:
         # Agentic pre-routing interceptor: if an action is parked awaiting approval,
         # the next turn is interpreted as a confirmation BEFORE normal intent routing.
         if self._ctx.settings.agentic_actions_enabled:
-            intercepted = await self._intercept_pending_action(request, user_permissions or [])
+            intercepted = await self._intercept_pending_action(request, user_id, user_permissions or [])
             if intercepted is not None:
                 response, executed_type = intercepted
                 return await self._finalize(
@@ -303,7 +304,7 @@ class WorkflowDispatcher:
     _AGENTIC_ALLOW_LIST = frozenset({"retry_failed"})
 
     async def _intercept_pending_action(
-        self, request: ChatRequest, user_permissions: list[str]
+        self, request: ChatRequest, user_id: str, user_permissions: list[str]
     ) -> tuple[BaseAssistantResponse, str | None] | None:
         """Handle the turn after a proposal. Returns (response, executed_action_type)
         when a pending action was present (executed_action_type is None unless an action
@@ -327,7 +328,7 @@ class WorkflowDispatcher:
             # Single-consume: clear before executing so a duplicate "yes" can't re-fire.
             store.clear_pending_action(request.session_id)
             pending = PendingAction.model_validate(raw)
-            resp = await self._execute_pending(pending, request.session_id, user_permissions)
+            resp = await self._execute_pending(pending, request.session_id, user_id, user_permissions)
             return resp, pending.action_type
 
         # Unrelated → drop the proposal and continue to normal routing.
@@ -335,7 +336,7 @@ class WorkflowDispatcher:
         return None
 
     async def _execute_pending(
-        self, pending: PendingAction, session_id: str, user_permissions: list[str]
+        self, pending: PendingAction, session_id: str, user_id: str, user_permissions: list[str]
     ) -> BaseAssistantResponse:
         # RBAC is re-enforced at execution — the approval turn is necessary, not sufficient.
         if not self._ctx.rbac.can_perform_action(pending.action_type, user_permissions):
@@ -409,7 +410,44 @@ class WorkflowDispatcher:
             log.warning("[dispatcher] immediate validation failed: %s", exc)
         answer += "\n\nI'll confirm the outcome — ask \"did it work?\" in a moment, or I can check now."
 
-        return self._fact(answer, summary="Action executed")
+        # Spawn a bounded background poller that tracks the outcome and streams progress
+        # over the action_progress hub (consumed by GET /chat/actions/stream).
+        stream_session = self._spawn_action_poller(session_id, user_id, triggered_targets)
+
+        resp = self._fact(answer, summary="Action executed")
+        resp.action_stream_session = stream_session
+        return resp
+
+    def _spawn_action_poller(
+        self, session_id: str, user_id: str, targets: list[dict]
+    ) -> str | None:
+        """Open a progress channel and launch the background poller. Returns the
+        session_id the client should subscribe to, or None if streaming is unavailable."""
+        hub = getattr(self._ctx, "action_progress_hub", None)
+        if hub is None:
+            return None
+        hub.start(session_id, user_id)
+        coro = action_poller.poll_action(
+            task_service=self._ctx.task_service,
+            dag_run_service=self._ctx.dag_run_service,
+            session_store=self._ctx.session_store,
+            hub=hub,
+            session_id=session_id,
+            targets=targets,
+            interval=self._ctx.settings.agentic_poll_interval_seconds,
+            max_attempts=self._ctx.settings.agentic_poll_max_attempts,
+        )
+        try:
+            task = asyncio.create_task(coro)
+        except RuntimeError:
+            # No running loop (shouldn't happen under the ASGI server) — skip streaming.
+            coro.close()
+            return None
+        tasks = getattr(self._ctx, "background_tasks", None)
+        if tasks is not None:
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        return session_id
 
     async def _handle_action_followup(self, request: ChatRequest) -> BaseAssistantResponse:
         last = self._ctx.session_store.get(request.session_id, "last_executed_action")
@@ -419,10 +457,20 @@ class WorkflowDispatcher:
                 "run and I can retry it, then I'll be able to report how it went."
             )
         targets = last.get("targets", [])
+        action_label = (last.get("action_type") or "action").replace("_", " ")
+
+        # Prefer the background poller's resolved snapshot if it has settled — it
+        # reflects the terminal state, whereas a fresh live query may race the poll.
+        cached = self._ctx.session_store.get(request.session_id, action_poller.OUTCOME_KEY)
+        if cached and cached.get("resolved") and cached.get("summary"):
+            return self._fact(
+                f"Outcome of the {action_label} you approved:\n\n{cached['summary']}",
+                summary="Action outcome",
+            )
+
         report = await action_validator.summarize_followup(
             self._ctx.task_service, self._ctx.dag_run_service, targets
         )
-        action_label = (last.get("action_type") or "action").replace("_", " ")
         return self._fact(
             f"Outcome of the {action_label} you approved:\n\n{report}",
             summary="Action outcome",

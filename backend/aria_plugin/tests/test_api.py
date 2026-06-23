@@ -154,6 +154,76 @@ async def test_chat_propagates_model_to_dispatcher(fake_ctx):
 
 
 @pytest.mark.asyncio
+async def test_chat_stream_routes_through_dispatcher(fake_ctx):
+    from aria_plugin.models.responses import FactAnswerResponse
+
+    fake_response = FactAnswerResponse(summary="ok", answer="hello world")
+    fake_ctx.airflow_adapter.get_user_permissions = AsyncMock(return_value=["viewer"])
+
+    with patch("aria_plugin.api.v1.chat.WorkflowDispatcher") as MockDispatcher:
+        mock_dispatcher = MockDispatcher.return_value
+        mock_dispatcher.dispatch = AsyncMock(return_value=fake_response)
+
+        app = _make_app(fake_ctx)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/chat/stream", params={"message": "hi", "session_id": "sess-1"})
+
+    assert resp.status_code == 200
+    body = resp.text
+    # answer is streamed as tokens, then the full structured response, then [DONE]
+    mock_dispatcher.dispatch.assert_awaited_once()
+    assert "hello" in body and "world" in body
+    assert '"type": "response"' in body
+    assert "[DONE]" in body
+
+
+@pytest.mark.asyncio
+async def test_action_progress_stream_owner_can_subscribe(fake_ctx):
+    from aria_plugin.orchestration.action_progress import ActionProgressHub
+
+    hub = ActionProgressHub()
+    hub.start("sess-1", "test-user")
+    hub.publish("sess-1", {"attempt": 1, "done": True, "summary": "etl: ✅ 1 succeeded"})
+    fake_ctx.action_progress_hub = hub
+
+    app = _make_app(fake_ctx)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/chat/actions/stream", params={"session_id": "sess-1"})
+
+    assert resp.status_code == 200
+    assert "1 succeeded" in resp.text
+    assert "[DONE]" in resp.text
+
+
+@pytest.mark.asyncio
+async def test_action_progress_stream_404_when_no_channel(fake_ctx):
+    from aria_plugin.orchestration.action_progress import ActionProgressHub
+
+    fake_ctx.action_progress_hub = ActionProgressHub()  # no channel started
+
+    app = _make_app(fake_ctx)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/chat/actions/stream", params={"session_id": "unknown"})
+
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_action_progress_stream_denies_other_user(fake_ctx):
+    from aria_plugin.orchestration.action_progress import ActionProgressHub
+
+    hub = ActionProgressHub()
+    hub.start("sess-1", "alice")  # owned by someone else; dependency override user is "test-user"
+    fake_ctx.action_progress_hub = hub
+
+    app = _make_app(fake_ctx)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/chat/actions/stream", params={"session_id": "sess-1"})
+
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_models_endpoint_returns_list(fake_ctx):
     fake_ctx.settings.llm_default_model = "meta-llama/llama-3.1-8b-instruct:free"
 

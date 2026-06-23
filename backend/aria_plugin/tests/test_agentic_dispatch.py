@@ -19,6 +19,7 @@ from aria_plugin.models.responses import (
     ConfidenceLevel, FactAnswerResponse, PermissionDeniedResponse,
     RunInvestigationResponse,
 )
+from aria_plugin.orchestration.action_progress import ActionProgressHub
 from aria_plugin.security.rbac import RBACService
 from aria_plugin.storage.session_store import InMemorySessionStore
 from aria_plugin.orchestration.workflow_dispatcher import WorkflowDispatcher
@@ -32,6 +33,8 @@ def _make_ctx(agentic: bool = True):
         AIRFLOW_ADAPTER="mock",
         LLM_DEFAULT_MODEL="test-model",
         ASSISTANT_AGENTIC_ACTIONS_ENABLED=agentic,
+        ASSISTANT_AGENTIC_POLL_INTERVAL_SECONDS=0.0,
+        ASSISTANT_AGENTIC_POLL_MAX_ATTEMPTS=1,
     )
     action_service = MagicMock()
     action_service.execute_retry = AsyncMock(return_value=True)
@@ -51,7 +54,15 @@ def _make_ctx(agentic: bool = True):
         dag_run_service=dag_run_service,
         audit_service=SimpleNamespace(log_request=AsyncMock()),
         llm_service=llm,
+        action_progress_hub=ActionProgressHub(),
+        background_tasks=set(),
     )
+
+
+async def _drain(ctx):
+    """Await any background pollers spawned during a test so they don't outlive it."""
+    for task in list(ctx.background_tasks):
+        await task
 
 
 def _dispatcher(ctx):
@@ -148,7 +159,7 @@ async def test_execute_pending_calls_action_service_with_exact_targets():
         requires_permission="can_edit_dag_run",
     )
 
-    resp = await disp._execute_pending(pending, "s1", EDIT_PERM)
+    resp = await disp._execute_pending(pending, "s1", "u1", EDIT_PERM)
 
     ctx.action_service.execute_retry.assert_awaited_once_with("etl", "r1", ["a", "b"])
     assert isinstance(resp, FactAnswerResponse)
@@ -156,6 +167,9 @@ async def test_execute_pending_calls_action_service_with_exact_targets():
     # executed action is remembered for a later "did it work?"
     stored = ctx.session_store.get("s1", "last_executed_action")
     assert stored["targets"] == [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a", "b"]}]
+    # a background poller is tracking the outcome → client gets a stream handle
+    assert resp.action_stream_session == "s1"
+    await _drain(ctx)
 
 
 async def test_execute_pending_denied_without_permission():
@@ -166,7 +180,7 @@ async def test_execute_pending_denied_without_permission():
         targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
     )
 
-    resp = await disp._execute_pending(pending, "s1", user_permissions=[])
+    resp = await disp._execute_pending(pending, "s1", "u1", user_permissions=[])
 
     assert isinstance(resp, PermissionDeniedResponse)
     ctx.action_service.execute_retry.assert_not_awaited()
@@ -181,7 +195,7 @@ async def test_execute_pending_rejects_non_allowlisted_action():
         targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
     )
     # grant the perm clear_downstream maps to so we isolate the allow-list guard
-    resp = await disp._execute_pending(pending, "s1", ["can_edit_dag_run"])
+    resp = await disp._execute_pending(pending, "s1", "u1", ["can_edit_dag_run"])
 
     assert isinstance(resp, FactAnswerResponse)
     assert "isn't supported" in resp.answer
@@ -200,7 +214,7 @@ async def test_intercept_approve_executes_and_single_consumes():
     ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
 
     req = ChatRequest(message="yes", session_id="s1")
-    result = await disp._intercept_pending_action(req, EDIT_PERM)
+    result = await disp._intercept_pending_action(req, "u1", EDIT_PERM)
 
     assert result is not None
     resp, executed_type = result
@@ -208,7 +222,8 @@ async def test_intercept_approve_executes_and_single_consumes():
     ctx.action_service.execute_retry.assert_awaited_once()
     # single-consume: pending cleared, a second "yes" no longer intercepts
     assert ctx.session_store.get_pending_action("s1") is None
-    assert await disp._intercept_pending_action(req, EDIT_PERM) is None
+    assert await disp._intercept_pending_action(req, "u1", EDIT_PERM) is None
+    await _drain(ctx)
 
 
 async def test_intercept_reject_clears_without_executing():
@@ -218,7 +233,7 @@ async def test_intercept_reject_clears_without_executing():
     ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
 
     req = ChatRequest(message="no", session_id="s1")
-    result = await disp._intercept_pending_action(req, EDIT_PERM)
+    result = await disp._intercept_pending_action(req, "u1", EDIT_PERM)
 
     assert result is not None
     resp, executed_type = result
@@ -234,7 +249,7 @@ async def test_intercept_unrelated_drops_and_falls_through():
     ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
 
     req = ChatRequest(message="show me the logs", session_id="s1")
-    result = await disp._intercept_pending_action(req, EDIT_PERM)
+    result = await disp._intercept_pending_action(req, "u1", EDIT_PERM)
 
     assert result is None  # fall through to normal routing
     assert ctx.session_store.get_pending_action("s1") is None  # proposal dropped
@@ -247,7 +262,7 @@ async def test_intercept_expired_falls_through():
     ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=-1)
 
     req = ChatRequest(message="yes", session_id="s1")
-    result = await disp._intercept_pending_action(req, EDIT_PERM)
+    result = await disp._intercept_pending_action(req, "u1", EDIT_PERM)
 
     assert result is None
     ctx.action_service.execute_retry.assert_not_awaited()
@@ -257,7 +272,7 @@ async def test_no_pending_action_falls_through():
     ctx = _make_ctx()
     disp = _dispatcher(ctx)
     req = ChatRequest(message="yes", session_id="s1")
-    assert await disp._intercept_pending_action(req, EDIT_PERM) is None
+    assert await disp._intercept_pending_action(req, "u1", EDIT_PERM) is None
 
 
 # ------------------------- end-to-end via dispatch ------------------------ #
@@ -281,6 +296,7 @@ async def test_dispatch_approve_end_to_end():
     ctx.action_service.execute_retry.assert_awaited_once_with("etl", "r1", ["a", "b"])
     assert "✅" in resp.answer
     ctx.audit_service.log_request.assert_awaited_once()
+    await _drain(ctx)
 
 
 async def test_dispatch_routes_action_followup_when_flag_on():
@@ -327,6 +343,30 @@ async def test_followup_without_prior_action_is_friendly():
     req = ChatRequest(message="did it work?", session_id="s1")
     resp = await disp._handle_action_followup(req)
     assert "don't have a recent action" in resp.answer
+
+
+async def test_followup_prefers_cached_resolved_outcome():
+    from aria_plugin.orchestration import action_poller
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    ctx.session_store.set("s1", "last_executed_action", {
+        "action_type": "retry_failed",
+        "targets": [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        "executed_at": 0.0,
+    })
+    ctx.session_store.set("s1", action_poller.OUTCOME_KEY, {
+        "targets": [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        "summary": "etl (run r1) — run is success: ✅ 1 succeeded (a)",
+        "resolved": True,
+        "updated_at": 0.0,
+    })
+
+    req = ChatRequest(message="did it work?", session_id="s1")
+    resp = await disp._handle_action_followup(req)
+
+    # cached resolved snapshot used → no fresh live re-query
+    assert "✅ 1 succeeded (a)" in resp.answer
+    ctx.task_service.get_task_instances.assert_not_awaited()
 
 
 async def test_followup_reports_outcome_per_target():

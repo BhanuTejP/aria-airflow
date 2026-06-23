@@ -94,7 +94,7 @@ export function MessageCard({ message, sessionId, onFollowUp, onConfirmAction }:
           onConfirmAction={onConfirmAction}
         />
       ) : (
-        <p style={{ fontSize: 13 }}>{message.content}</p>
+        <p style={{ fontSize: 13, whiteSpace: 'pre-wrap', margin: 0 }}>{message.content}</p>
       )}
     </div>
   );

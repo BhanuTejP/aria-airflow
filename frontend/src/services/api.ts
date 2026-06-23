@@ -1,5 +1,5 @@
 import type { AssistantResponse } from '../types/responses';
-import type { ActionConfirmRequest, ActionResult } from '../types/actions';
+import type { ActionConfirmRequest, ActionResult, ActionProgressEvent } from '../types/actions';
 import type { ModelListResponse } from '../types/models';
 
 const BASE = '/aria/api/v1';
@@ -50,4 +50,50 @@ export async function confirmAction(req: ActionConfirmRequest): Promise<ActionRe
 
 export async function getModels(): Promise<ModelListResponse> {
   return get<ModelListResponse>('/models');
+}
+
+export interface ActionProgressHandlers {
+  onEvent: (event: ActionProgressEvent) => void;
+  onDone?: () => void;
+  onError?: () => void;
+}
+
+/**
+ * Subscribe to live background-action progress for a session. Returns the
+ * EventSource so the caller can close it (on cancel/reset). Cookies are sent
+ * automatically (same-origin); withCredentials covers the dev proxy case.
+ */
+export function streamActionProgress(
+  sessionId: string,
+  handlers: ActionProgressHandlers,
+): EventSource {
+  const url = new URL(`${BASE}/chat/actions/stream`, window.location.origin);
+  url.searchParams.set('session_id', sessionId);
+  const es = new EventSource(url.toString(), { withCredentials: true });
+
+  const finish = () => {
+    es.close();
+    handlers.onDone?.();
+  };
+
+  es.onmessage = (msg) => {
+    if (msg.data === '[DONE]') {
+      finish();
+      return;
+    }
+    try {
+      const event = JSON.parse(msg.data) as ActionProgressEvent;
+      handlers.onEvent(event);
+      if (event.done) finish();
+    } catch {
+      /* keep-alive comment or non-JSON frame — ignore */
+    }
+  };
+
+  es.onerror = () => {
+    es.close();
+    handlers.onError?.();
+  };
+
+  return es;
 }

@@ -91,6 +91,9 @@ class BaseAssistantResponse(BaseModel):
     follow_up_questions: list[str] = Field(default_factory=list)
     citations: list[Citation] = Field(default_factory=list)
     debug_metadata: DebugMetadata | None = None
+    # Set when a background action poller is tracking this turn's executed action;
+    # the client subscribes to GET /chat/actions/stream?session_id=<this> for live progress.
+    action_stream_session: str | None = None
 
 
 class FailedTaskSummary(BaseModel):

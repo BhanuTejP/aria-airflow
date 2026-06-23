@@ -66,6 +66,9 @@ export interface BaseResponse {
   follow_up_questions: string[];
   citations: Citation[];
   debug_metadata?: DebugMetadata;
+  /** Set when a background action poller is tracking this turn's executed action.
+   *  Subscribe to GET /chat/actions/stream?session_id=<this> for live progress. */
+  action_stream_session?: string | null;
 }
 
 export interface FailedTaskSummary {

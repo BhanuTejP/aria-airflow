@@ -48,6 +48,9 @@ class AssistantSettings(BaseSettings):
 
     # Agentic actions (human-in-the-loop approval workflow). Off by default for safe rollout.
     agentic_actions_enabled: bool = Field(default=False, validation_alias="ASSISTANT_AGENTIC_ACTIONS_ENABLED")
+    # Background poller (Phase 3): how often and how long to track an executed action's outcome.
+    agentic_poll_interval_seconds: float = Field(default=5.0, validation_alias="ASSISTANT_AGENTIC_POLL_INTERVAL_SECONDS")
+    agentic_poll_max_attempts: int = Field(default=12, validation_alias="ASSISTANT_AGENTIC_POLL_MAX_ATTEMPTS")
 
     # Conversation
     session_max_exchanges: int = Field(default=20, validation_alias="ASSISTANT_SESSION_MAX_EXCHANGES")

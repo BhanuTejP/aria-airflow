@@ -18,3 +18,22 @@ export interface ActionResult {
   run_id: string;
   task_ids: string[];
 }
+
+export interface ActionProgressTarget {
+  dag_id: string;
+  run_id: string;
+  succeeded: string[];
+  in_progress: string[];
+  still_failed: string[];
+  unknown: string[];
+  run_state: string | null;
+}
+
+/** One progress frame streamed from GET /chat/actions/stream while the background
+ *  poller tracks an executed action toward its outcome. */
+export interface ActionProgressEvent {
+  attempt: number;
+  done: boolean;
+  targets: ActionProgressTarget[];
+  summary: string;
+}

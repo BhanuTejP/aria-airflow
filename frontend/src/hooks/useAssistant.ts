@@ -1,7 +1,7 @@
 import { useReducer, useCallback, useRef } from 'react';
-import { sendChat, confirmAction } from '../services/api';
+import { sendChat, confirmAction, streamActionProgress } from '../services/api';
 import type { AssistantResponse } from '../types/responses';
-import type { ActionConfirmRequest } from '../types/actions';
+import type { ActionConfirmRequest, ActionProgressEvent } from '../types/actions';
 
 export interface Message {
   id: string;
@@ -21,6 +21,8 @@ interface State {
 type Action =
   | { type: 'ADD_USER_MSG'; text: string }
   | { type: 'ADD_ASSISTANT_MSG'; response: AssistantResponse }
+  | { type: 'ADD_PROGRESS_MSG'; id: string; content: string }
+  | { type: 'UPDATE_PROGRESS_MSG'; id: string; content: string }
   | { type: 'SET_LOADING'; value: boolean }
   | { type: 'SET_ERROR'; error: string | null }
   | { type: 'RESET' };
@@ -51,6 +53,21 @@ function reducer(state: State, action: Action): State {
         isLoading: false,
         error: null,
       };
+    case 'ADD_PROGRESS_MSG':
+      return {
+        ...state,
+        messages: [
+          ...state.messages,
+          { id: action.id, role: 'assistant', content: action.content, timestamp: new Date() },
+        ],
+      };
+    case 'UPDATE_PROGRESS_MSG':
+      return {
+        ...state,
+        messages: state.messages.map((m) =>
+          m.id === action.id ? { ...m, content: action.content } : m,
+        ),
+      };
     case 'SET_LOADING':
       return { ...state, isLoading: action.value };
     case 'SET_ERROR':
@@ -75,6 +92,20 @@ export function useAssistant() {
   });
 
   const abortRef = useRef<AbortController | null>(null);
+  const progressRef = useRef<EventSource | null>(null);
+
+  const subscribeToProgress = useCallback((sessionId: string) => {
+    progressRef.current?.close();
+    const id = `progress_${Date.now()}`;
+    dispatch({ type: 'ADD_PROGRESS_MSG', id, content: '⏳ Tracking the outcome…' });
+    const render = (e: ActionProgressEvent) =>
+      `${e.done ? '✅ Action outcome' : '⏳ Tracking the outcome…'}\n\n${e.summary}`;
+    progressRef.current = streamActionProgress(sessionId, {
+      onEvent: (e) => dispatch({ type: 'UPDATE_PROGRESS_MSG', id, content: render(e) }),
+      onDone: () => { progressRef.current = null; },
+      onError: () => { progressRef.current = null; },
+    });
+  }, []);
 
   const sendMessage = useCallback(
     async (text: string, model?: string) => {
@@ -87,6 +118,9 @@ export function useAssistant() {
       try {
         const response = await sendChat(text, state.sessionId, model, controller.signal);
         dispatch({ type: 'ADD_ASSISTANT_MSG', response });
+        if (response.action_stream_session) {
+          subscribeToProgress(response.action_stream_session);
+        }
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') {
           dispatch({ type: 'SET_LOADING', value: false });
@@ -98,12 +132,14 @@ export function useAssistant() {
         });
       }
     },
-    [state.sessionId],
+    [state.sessionId, subscribeToProgress],
   );
 
   const cancel = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    progressRef.current?.close();
+    progressRef.current = null;
     dispatch({ type: 'SET_LOADING', value: false });
   }, []);
 
@@ -138,6 +174,8 @@ export function useAssistant() {
   const reset = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    progressRef.current?.close();
+    progressRef.current = null;
     dispatch({ type: 'RESET' });
   }, []);
 

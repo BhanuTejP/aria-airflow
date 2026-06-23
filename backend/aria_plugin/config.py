@@ -46,6 +46,9 @@ class AssistantSettings(BaseSettings):
     enable_actions: bool = Field(default=True, validation_alias="ASSISTANT_ENABLE_ACTIONS")
     action_token_ttl_seconds: int = Field(default=300, validation_alias="ASSISTANT_ACTION_TOKEN_TTL_SECONDS")
 
+    # Agentic actions (human-in-the-loop approval workflow). Off by default for safe rollout.
+    agentic_actions_enabled: bool = Field(default=False, validation_alias="ASSISTANT_AGENTIC_ACTIONS_ENABLED")
+
     # Conversation
     session_max_exchanges: int = Field(default=20, validation_alias="ASSISTANT_SESSION_MAX_EXCHANGES")
     session_ttl_seconds: int = Field(default=7200, validation_alias="ASSISTANT_SESSION_TTL_SECONDS")

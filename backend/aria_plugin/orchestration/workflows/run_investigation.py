@@ -40,39 +40,50 @@ class RunInvestigationWorkflow(BaseWorkflow):
         page_context: PageContext,
         session_id: str,
         history: list[dict],
+        dag_run_pairs: list[tuple[str, str | None]] | None = None,
     ) -> RunInvestigationResponse | PartialResponse:
-        dag_id = page_context.dag_id or self._dag_id_from_history(history)
         run_id = page_context.dag_run_id
 
-        if not dag_id:
-            return self._partial(
-                "I need a dag_id to investigate a run. Please navigate to a DAG or DAG run page, "
-                "or include the dag_id in your question."
-            )
-
-        # When context provides a specific DAG page or run, investigate exactly that one.
-        # When dag_id came only from conversation history, collect all DAGs mentioned
-        # (multi-DAG queries: "why did they fail", "reasons for all failures").
-        if page_context.dag_id or run_id:
-            dag_ids_to_investigate = [dag_id]
+        # Build investigation_targets as (dag_id, run_id_hint) tuples.
+        # run_id_hint is set when the caller already knows the exact run to investigate
+        # (e.g. escalated from nl_query with structured rows). When None, the run is
+        # looked up via the run service.
+        if dag_run_pairs:
+            # Deduplicate by dag_id, preserving first occurrence, cap at 5.
+            # run_id may be None when the nl_query used an aggregation — in that case
+            # the loop falls back to fetching the most recent failed run per DAG.
+            seen: dict[str, str | None] = {}
+            for d, r in dag_run_pairs:
+                if d not in seen and len(seen) < 5:
+                    seen[d] = r
+            investigation_targets: list[tuple[str, str | None]] = list(seen.items())
         else:
-            all_from_history = self._dag_ids_from_history(history)
-            dag_ids_to_investigate = (all_from_history or [dag_id])[:_MAX_DAGS_PER_INVESTIGATION]
+            dag_id = page_context.dag_id or self._dag_id_from_history(history)
+            if not dag_id:
+                return self._partial(
+                    "I need a dag_id to investigate a run. Please navigate to a DAG or DAG run page, "
+                    "or include the dag_id in your question."
+                )
+            if page_context.dag_id or run_id:
+                investigation_targets = [(dag_id, run_id)]
+            else:
+                all_from_history = self._dag_ids_from_history(history)
+                all_dags = (all_from_history or [dag_id])[:_MAX_DAGS_PER_INVESTIGATION]
+                investigation_targets = [(d, None) for d in all_dags]
 
         all_evidence: list[EvidenceItem] = []
         all_failed_summaries: list[FailedTaskSummary] = []
         all_log_snippets: list[LogSnippet] = []
         per_dag_contexts: list[dict] = []
 
-        for did in dag_ids_to_investigate:
+        for did, rid_hint in investigation_targets:
             try:
-                if run_id and did == dag_id:
-                    dag_run = await self._dag_run_svc.get_run(did, run_id)
-                    rid = run_id
+                if rid_hint:
+                    dag_run = await self._dag_run_svc.get_run(did, rid_hint)
+                    rid = rid_hint
                 else:
                     runs = await self._dag_run_svc.get_last_n_runs(did, n=10)
-                    # For multi-DAG queries, target the most recent failed run specifically.
-                    if len(dag_ids_to_investigate) > 1:
+                    if len(investigation_targets) > 1:
                         failed = [r for r in runs if r.state == DagRunState.FAILED]
                         if not failed:
                             continue
@@ -146,7 +157,7 @@ class RunInvestigationWorkflow(BaseWorkflow):
                     ],
                 })
             except Exception as exc:
-                if len(dag_ids_to_investigate) == 1:
+                if len(investigation_targets) == 1:
                     return self._error_partial(exc, [])
                 # For multi-DAG, skip DAGs that raise errors and continue.
 
@@ -184,6 +195,7 @@ class RunInvestigationWorkflow(BaseWorkflow):
         ]
 
         safe_actions: list[SafeActionSpec] = []
+        action_targets: list[dict] = []
         if all_failed_summaries:
             n_runs = len(per_dag_contexts)
             safe_actions.append(SafeActionSpec(
@@ -192,6 +204,16 @@ class RunInvestigationWorkflow(BaseWorkflow):
                 description=f"Retry {len(all_failed_summaries)} failed task(s) across {n_runs} run(s).",
                 requires_confirmation=True,
             ))
+            # Exact per-DAG targets for the agentic approval workflow — keeps the
+            # (dag_id, run_id) grouping that all_failed_summaries flattens away.
+            for ctx in per_dag_contexts:
+                task_ids = [t["task_id"] for t in ctx["failed_tasks"]]
+                if task_ids:
+                    action_targets.append({
+                        "dag_id": ctx["dag_id"],
+                        "run_id": ctx["run_id"],
+                        "task_ids": task_ids,
+                    })
 
         primary = per_dag_contexts[0]
         return RunInvestigationResponse(
@@ -212,5 +234,6 @@ class RunInvestigationWorkflow(BaseWorkflow):
             supporting_log_snippets=all_log_snippets,
             recommendations=recs,
             safe_actions=safe_actions,
+            action_targets=action_targets,
             follow_up_questions=parsed.get("follow_up_questions", []),
         )

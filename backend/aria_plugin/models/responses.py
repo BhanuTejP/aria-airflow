@@ -109,6 +109,7 @@ class LogSnippet(BaseModel):
 
 class FactAnswerResponse(BaseAssistantResponse):
     response_type: Literal[ResponseType.FACT_ANSWER] = ResponseType.FACT_ANSWER
+    query_rows: list[dict] = Field(default_factory=list)
 
 
 class RunInvestigationResponse(BaseAssistantResponse):
@@ -120,6 +121,9 @@ class RunInvestigationResponse(BaseAssistantResponse):
     probable_failure_category: str = "unknown"
     resolution_steps: list[str] = Field(default_factory=list)
     supporting_log_snippets: list[LogSnippet] = Field(default_factory=list)
+    # Exact per-DAG remediation targets ({dag_id, run_id, task_ids}) for the agentic
+    # approval workflow — preserves the (dag_id, run_id) grouping that failed_tasks flattens.
+    action_targets: list[dict] = Field(default_factory=list)
 
 
 class LogAnalysisResponse(BaseAssistantResponse):

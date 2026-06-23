@@ -6,10 +6,16 @@ import time
 from aria_plugin.context import AppContext
 
 log = logging.getLogger("assistant.dispatcher")
+from aria_plugin.models.actions import PendingAction
 from aria_plugin.models.audit import AuditRecord
 from aria_plugin.models.requests import ChatRequest, PageContext
-from aria_plugin.models.responses import BaseAssistantResponse, DebugMetadata, PartialResponse
+from aria_plugin.models.responses import (
+    BaseAssistantResponse, ConfidenceLevel, DebugMetadata, FactAnswerResponse,
+    PartialResponse, PermissionDeniedResponse,
+)
+from aria_plugin.orchestration import action_validator
 from aria_plugin.orchestration.confidence_scorer import ConfidenceScorer
+from aria_plugin.orchestration.confirmation_detector import classify_confirmation
 from aria_plugin.orchestration.context_resolver import ContextResolver
 from aria_plugin.orchestration.intent_router import IntentRouter
 from aria_plugin.orchestration.output_validator import StructuredOutputValidator
@@ -45,6 +51,21 @@ class WorkflowDispatcher:
         history = self._ctx.session_store.get_history(request.session_id)
         log.debug("[dispatcher] session=%s history_length=%d", request.session_id, len(history))
 
+        # Agentic pre-routing interceptor: if an action is parked awaiting approval,
+        # the next turn is interpreted as a confirmation BEFORE normal intent routing.
+        if self._ctx.settings.agentic_actions_enabled:
+            intercepted = await self._intercept_pending_action(request, user_permissions or [])
+            if intercepted is not None:
+                response, executed_type = intercepted
+                return await self._finalize(
+                    request, response, user_id, start,
+                    intent="agentic_approval",
+                    routing_source="confirmation_detector",
+                    routing_confidence=1.0,
+                    action_executed=executed_type is not None,
+                    action_type=executed_type,
+                )
+
         resolved = self._context_resolver.resolve(None, request.message)
         enriched = PageContext(
             page_type=resolved.page_type,
@@ -72,7 +93,22 @@ class WorkflowDispatcher:
             routing.intent, routing.routing_source, routing.confidence, request.session_id,
         )
 
-        response = await self._run_workflow(routing.intent, request, enriched, history, user_permissions or [], effective_model)
+        workflow_intent = routing.intent
+        # action_followup ("did it work?") re-queries the last executed action's state.
+        # Only active with the feature flag; otherwise treat as a normal data query.
+        if routing.intent == "action_followup":
+            if self._ctx.settings.agentic_actions_enabled:
+                response = await self._handle_action_followup(request)
+                return await self._finalize(
+                    request, response, user_id, start,
+                    intent="action_followup",
+                    routing_source=routing.routing_source,
+                    routing_confidence=routing.confidence,
+                    page_context=enriched,
+                )
+            workflow_intent = "nl_query"
+
+        response = await self._run_workflow(workflow_intent, request, enriched, history, user_permissions or [], effective_model)
 
         # Evaluator: catch investigation questions that slipped through to data workflows
         # and received only metadata. Escalate to run_investigation as a fallback.
@@ -81,26 +117,70 @@ class WorkflowDispatcher:
                 "[dispatcher] evaluator triggered escalation: intent=%s had no diagnostic content, "
                 "retrying as run_investigation", routing.intent,
             )
-            # Inject the nl_query answer into history so _dag_id_from_history can
-            # extract the dag_id that was just discovered (not yet in persisted history).
+            # Extract (dag_id, run_id) pairs from structured nl_query rows so
+            # run_investigation uses the exact runs already found, not re-derived text.
+            dag_run_pairs: list[tuple[str, str | None]] | None = None
+            query_rows = getattr(response, "query_rows", None)
+            if query_rows:
+                seen_dids: set[str] = set()
+                pairs: list[tuple[str, str | None]] = []
+                for r in query_rows:
+                    did = r.get("dag_id")
+                    if did and did not in seen_dids:
+                        pairs.append((did, r.get("run_id") or None))
+                        seen_dids.add(did)
+                dag_run_pairs = pairs or None
+
             history_with_nl = history + [{"user": request.message, "assistant": response.answer[:600]}]
             escalated = await self._run_workflow(
-                "run_investigation", request, enriched, history_with_nl, user_permissions or [], effective_model
+                "run_investigation", request, enriched, history_with_nl, user_permissions or [], effective_model,
+                dag_run_pairs=dag_run_pairs,
             )
             if not isinstance(escalated, PartialResponse):
                 response = escalated
 
+        # Auto-proposal: if the response surfaced failed runs and the user can remediate,
+        # park a PendingAction and append the approval prompt (feature-flagged).
+        action_proposed = False
+        if self._ctx.settings.agentic_actions_enabled:
+            action_proposed = await self._maybe_propose_action(
+                request, response, user_permissions or []
+            )
+
+        return await self._finalize(
+            request, response, user_id, start,
+            intent=routing.intent,
+            routing_source=routing.routing_source,
+            routing_confidence=routing.confidence,
+            page_context=enriched,
+            action_recommended=action_proposed,
+        )
+
+    async def _finalize(
+        self,
+        request: ChatRequest,
+        response: BaseAssistantResponse,
+        user_id: str,
+        start: float,
+        intent: str,
+        routing_source: str,
+        routing_confidence: float,
+        page_context: PageContext | None = None,
+        action_recommended: bool = False,
+        action_executed: bool = False,
+        action_type: str | None = None,
+    ) -> BaseAssistantResponse:
         elapsed_ms = (time.monotonic() - start) * 1000
         log.info(
             "[dispatcher] done intent=%s routing_source=%s latency=%.0fms response_type=%s",
-            routing.intent, routing.routing_source, elapsed_ms, response.response_type,
+            intent, routing_source, elapsed_ms, response.response_type,
         )
 
         if self._ctx.settings.dev_mode:
             response.debug_metadata = DebugMetadata(
-                intent=routing.intent,
-                routing_source=routing.routing_source,
-                routing_confidence=routing.confidence,
+                intent=intent,
+                routing_source=routing_source,
+                routing_confidence=routing_confidence,
                 latency_ms=elapsed_ms,
             )
 
@@ -112,18 +192,22 @@ class WorkflowDispatcher:
             {"user": request.message, "assistant": history_text},
         )
 
+        pc = page_context
         record = AuditRecord(
             session_id=request.session_id,
             user_id=user_id,
-            page_type=enriched.page_type,
-            dag_id=enriched.dag_id,
-            dag_run_id=enriched.dag_run_id,
-            task_id=enriched.task_id,
-            intent=routing.intent,
+            page_type=pc.page_type if pc else "",
+            dag_id=pc.dag_id if pc else None,
+            dag_run_id=pc.dag_run_id if pc else None,
+            task_id=pc.task_id if pc else None,
+            intent=intent,
             confidence=str(response.confidence),
-            routing_source=routing.routing_source,
-            routing_confidence=routing.confidence,
+            routing_source=routing_source,
+            routing_confidence=routing_confidence,
             latency_ms=elapsed_ms,
+            action_recommended=action_recommended,
+            action_executed=action_executed,
+            action_type=action_type,
         )
         await self._ctx.audit_service.log_request(record)
 
@@ -137,6 +221,7 @@ class WorkflowDispatcher:
         history: list[dict],
         user_permissions: list[str],
         effective_model: str = "",
+        dag_run_pairs: list[tuple[str, str | None]] | None = None,
     ) -> BaseAssistantResponse:
         ctx = self._ctx
         pc = page_context
@@ -162,7 +247,7 @@ class WorkflowDispatcher:
                 log_service=ctx.log_service,
                 **wf_args,
             )
-            return await wf.execute(msg, pc, sid, hist)
+            return await wf.execute(msg, pc, sid, hist, dag_run_pairs=dag_run_pairs)
 
         if intent == "log_analysis":
             wf = LogAnalysisWorkflow(log_service=ctx.log_service, **wf_args)
@@ -209,3 +294,233 @@ class WorkflowDispatcher:
             **wf_args,
         )
         return await wf.execute(msg, pc, sid, hist)
+
+    # ------------------------------------------------------------------ #
+    # Agentic approval workflow (Phase 1: retry_failed only, flag-gated)  #
+    # ------------------------------------------------------------------ #
+
+    # Action type → RBAC permission, plus the Phase-1 allow-list of executable actions.
+    _AGENTIC_ALLOW_LIST = frozenset({"retry_failed"})
+
+    async def _intercept_pending_action(
+        self, request: ChatRequest, user_permissions: list[str]
+    ) -> tuple[BaseAssistantResponse, str | None] | None:
+        """Handle the turn after a proposal. Returns (response, executed_action_type)
+        when a pending action was present (executed_action_type is None unless an action
+        actually ran), or None to fall through to normal routing."""
+        store = self._ctx.session_store
+        raw = store.get_pending_action(request.session_id)
+        if not raw:
+            return None
+
+        decision = classify_confirmation(request.message)
+        log.info(
+            "[dispatcher] pending action present, confirmation=%s session=%s",
+            decision, request.session_id,
+        )
+
+        if decision == "reject":
+            store.clear_pending_action(request.session_id)
+            return self._fact("Okay, I won't make any changes."), None
+
+        if decision == "approve":
+            # Single-consume: clear before executing so a duplicate "yes" can't re-fire.
+            store.clear_pending_action(request.session_id)
+            pending = PendingAction.model_validate(raw)
+            resp = await self._execute_pending(pending, request.session_id, user_permissions)
+            return resp, pending.action_type
+
+        # Unrelated → drop the proposal and continue to normal routing.
+        store.clear_pending_action(request.session_id)
+        return None
+
+    async def _execute_pending(
+        self, pending: PendingAction, session_id: str, user_permissions: list[str]
+    ) -> BaseAssistantResponse:
+        # RBAC is re-enforced at execution — the approval turn is necessary, not sufficient.
+        if not self._ctx.rbac.can_perform_action(pending.action_type, user_permissions):
+            required = self._ctx.rbac.get_required_permission(pending.action_type) or "unknown"
+            return PermissionDeniedResponse(
+                summary="Permission denied",
+                answer=(
+                    f"You don't have permission to {pending.action_type.replace('_', ' ')}. "
+                    f"Required: {required}."
+                ),
+                required_permission=required,
+                user_roles=user_permissions,
+            )
+
+        # Allow-list guard (defense in depth — Phase 1 only executes retry_failed).
+        if pending.action_type not in self._AGENTIC_ALLOW_LIST:
+            return self._fact(f"The action '{pending.action_type}' isn't supported yet.")
+
+        triggered_targets: list[dict] = []
+        failures: list[str] = []
+        for tgt in pending.targets:
+            dag_id = tgt.get("dag_id")
+            run_id = tgt.get("run_id")
+            task_ids = tgt.get("task_ids") or []
+            if not dag_id or not run_id or not task_ids:
+                continue
+            try:
+                await self._ctx.action_service.execute_retry(dag_id, run_id, task_ids)
+                triggered_targets.append({"dag_id": dag_id, "run_id": run_id, "task_ids": list(task_ids)})
+            except Exception as exc:
+                log.error("[dispatcher] retry failed for %s/%s: %s", dag_id, run_id, exc)
+                failures.append(f"{dag_id}: {exc}")
+
+        triggered = [t["dag_id"] for t in triggered_targets]
+        if triggered and not failures:
+            answer = f"Retrying… ✅ Triggered retry on {', '.join(triggered)}."
+        elif triggered and failures:
+            answer = (
+                f"Triggered retry on {', '.join(triggered)}. "
+                f"Could not retry: {'; '.join(failures)}."
+            )
+        elif failures:
+            answer = f"Couldn't trigger the retry: {'; '.join(failures)}."
+        else:
+            return self._fact(
+                "There was nothing to retry — no failed tasks resolved for the proposed action.",
+                summary="Action executed",
+            )
+
+        # Remember the executed action so a later "did it work?" can re-query its state.
+        self._ctx.session_store.set(
+            session_id,
+            "last_executed_action",
+            {
+                "action_type": pending.action_type,
+                "targets": triggered_targets,
+                "executed_at": time.time(),
+            },
+        )
+
+        # Immediate, bounded validation — report only positive movement (a task that
+        # hasn't propagated yet is not reported as a failure; the followup is honest).
+        try:
+            result = await action_validator.validate_retry_targets(
+                self._ctx.task_service, triggered_targets
+            )
+            note = result.trigger_note()
+            if note:
+                answer += f"\n\n{note}."
+        except Exception as exc:
+            log.warning("[dispatcher] immediate validation failed: %s", exc)
+        answer += "\n\nI'll confirm the outcome — ask \"did it work?\" in a moment, or I can check now."
+
+        return self._fact(answer, summary="Action executed")
+
+    async def _handle_action_followup(self, request: ChatRequest) -> BaseAssistantResponse:
+        last = self._ctx.session_store.get(request.session_id, "last_executed_action")
+        if not last:
+            return self._fact(
+                "I don't have a recent action to check on. Ask me to investigate a failed "
+                "run and I can retry it, then I'll be able to report how it went."
+            )
+        targets = last.get("targets", [])
+        report = await action_validator.summarize_followup(
+            self._ctx.task_service, self._ctx.dag_run_service, targets
+        )
+        action_label = (last.get("action_type") or "action").replace("_", " ")
+        return self._fact(
+            f"Outcome of the {action_label} you approved:\n\n{report}",
+            summary="Action outcome",
+        )
+
+    async def _maybe_propose_action(
+        self,
+        request: ChatRequest,
+        response: BaseAssistantResponse,
+        user_permissions: list[str],
+    ) -> bool:
+        """Park a retry_failed PendingAction when the response surfaced failed runs.
+        Returns True if a proposal was stored. Mutates response.answer in place."""
+        targets = await self._build_retry_targets(response)
+        if not targets:
+            return False
+
+        action_type = "retry_failed"
+        required = self._ctx.rbac.get_required_permission(action_type) or "can_edit_dag_run"
+        if not self._ctx.rbac.can_perform_action(action_type, user_permissions):
+            response.answer = (
+                f"{response.answer}\n\nThese failed runs can be retried, but you don't have "
+                f"permission to do so (requires '{required}'). Ask an operator with that role."
+            )
+            return False
+
+        n_runs = len(targets)
+        n_tasks = sum(len(t["task_ids"]) for t in targets)
+        label = f"Retry {n_tasks} failed task(s) across {n_runs} run(s)"
+        pending = PendingAction(
+            action_type=action_type,
+            targets=targets,
+            label=label,
+            proposing_session=request.session_id,
+            requires_permission=required,
+        )
+        self._ctx.session_store.set_pending_action(
+            request.session_id,
+            pending.model_dump(),
+            ttl_seconds=self._ctx.settings.action_token_ttl_seconds,
+        )
+        response.answer = (
+            f"{response.answer}\n\nI can retry the failed task(s) across these "
+            f"{n_runs} run(s). Want me to proceed? (yes / no)"
+        )
+        log.info(
+            "[dispatcher] parked pending retry_failed targets=%d session=%s",
+            n_runs, request.session_id,
+        )
+        return True
+
+    async def _build_retry_targets(
+        self, response: BaseAssistantResponse
+    ) -> list[dict]:
+        """Resolve exact {dag_id, run_id, task_ids} retry targets from a response.
+
+        Prefers an investigation's structured ``action_targets`` (already carries
+        task_ids). Otherwise reuses the nl_query ``query_rows`` plumbing: for each
+        distinct (dag_id, run_id) row, resolve the failed tasks via task_service so
+        we never retry tasks we haven't confirmed failed. Capped at 5 runs."""
+        # Investigation path — targets already resolved with task_ids.
+        action_targets = getattr(response, "action_targets", None)
+        if action_targets:
+            return [t for t in action_targets if t.get("run_id") and t.get("task_ids")][:5]
+
+        # nl_query path — resolve failed tasks per (dag_id, run_id) row.
+        query_rows = getattr(response, "query_rows", None)
+        if not query_rows:
+            return []
+
+        seen: set[tuple[str, str]] = set()
+        targets: list[dict] = []
+        for r in query_rows:
+            dag_id = r.get("dag_id")
+            run_id = r.get("run_id")
+            if not dag_id or not run_id:
+                continue
+            key = (dag_id, run_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                failed = await self._ctx.task_service.get_failed_tasks(dag_id, run_id)
+            except Exception as exc:
+                log.warning("[dispatcher] could not resolve failed tasks for %s/%s: %s",
+                            dag_id, run_id, exc)
+                continue
+            task_ids = [t.task_id for t in failed]
+            if task_ids:
+                targets.append({"dag_id": dag_id, "run_id": run_id, "task_ids": task_ids})
+            if len(targets) >= 5:
+                break
+        return targets
+
+    @staticmethod
+    def _fact(answer: str, summary: str = "") -> FactAnswerResponse:
+        return FactAnswerResponse(
+            summary=summary,
+            answer=answer,
+            confidence=ConfidenceLevel.NOT_APPLICABLE,
+        )

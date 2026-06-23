@@ -162,6 +162,21 @@ _KEYWORDS: dict[str, list[tuple[str, float]]] = {
         ("how to fix", 0.4),
         ("how to resolve", 0.5),
     ],
+    "action_followup": [
+        ("did it work", 0.8),
+        ("did that work", 0.7),
+        ("did it succeed", 0.7),
+        ("did they succeed", 0.7),
+        ("did the retry", 0.8),
+        ("did the fix", 0.7),
+        ("is it fixed", 0.7),
+        ("is it resolved", 0.7),
+        ("is it working now", 0.7),
+        ("status of the retry", 0.7),
+        ("did it pass", 0.6),
+        ("are they running now", 0.6),
+        ("how did it go", 0.6),
+    ],
     "safe_action": [
         ("retry the", 0.6),
         ("retry failed", 0.7),
@@ -223,6 +238,13 @@ _KEYWORDS: dict[str, list[tuple[str, float]]] = {
         # Metrics
         ("duration", 0.3),
         ("how long", 0.35),
+        # Hour-based recent windows — always listing, not analytics
+        ("last 24 hours", 0.5),
+        ("past 24 hours", 0.5),
+        ("last hour", 0.5),
+        ("past hour", 0.4),
+        ("failed in the last", 0.5),
+        ("hours ago", 0.4),
         # Ownership / metadata
         ("who owns", 0.5),
         ("owners of", 0.4),

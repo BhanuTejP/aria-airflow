@@ -30,6 +30,14 @@ _FOLLOWUP_DIAGNOSTIC_WORDS = {"why", "fail", "failed", "failing", "error", "brok
 
 
 _KEYWORD_INTENTS: list[tuple[list[str], str]] = [
+    # action_followup: "did it work?" after an executed action — checked first so it
+    # beats nl_query/run_investigation on phrases like "did the retry work".
+    ([
+        "did it work", "did that work", "did it succeed", "did they succeed",
+        "did the retry", "did the fix", "is it fixed", "is it resolved",
+        "is it working now", "status of the retry", "did it pass",
+        "are they running now", "did the tasks retry", "how did it go",
+    ], "action_followup"),
     # safe_action: explicit action verbs — ordered before run_investigation so "retry" beats "why"
     ([
         "retry the", "retry failed", "retry all", "retry task",
@@ -73,6 +81,7 @@ _CONFIDENCE_THRESHOLD = 0.70
 _VALID_INTENTS = {
     "fact_lookup", "run_investigation", "log_analysis", "cross_run_analytics",
     "recommendation", "knowledge_qa", "safe_action", "nl_query", "general_chat",
+    "action_followup",
 }
 
 # Referential words that signal the dag_id lives in conversation history, not the message.

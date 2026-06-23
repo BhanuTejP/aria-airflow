@@ -32,6 +32,17 @@ class SessionStore(ABC):
         self, session_id: str, token: str
     ) -> dict | None: ...
 
+    @abstractmethod
+    def set_pending_action(
+        self, session_id: str, action: dict, ttl_seconds: int
+    ) -> None: ...
+
+    @abstractmethod
+    def get_pending_action(self, session_id: str) -> dict | None: ...
+
+    @abstractmethod
+    def clear_pending_action(self, session_id: str) -> None: ...
+
 
 class InMemorySessionStore(SessionStore):
     def __init__(self, max_exchanges: int = 20, ttl_seconds: int = 7200) -> None:
@@ -87,6 +98,28 @@ class InMemorySessionStore(SessionStore):
             return None
         return payload
 
+    def set_pending_action(
+        self, session_id: str, action: dict, ttl_seconds: int = 300
+    ) -> None:
+        sess = self._ensure_session(session_id)
+        sess["pending_action"] = (action, time.time() + ttl_seconds)
+
+    def get_pending_action(self, session_id: str) -> dict | None:
+        entry = self._data.get(session_id, {}).get("pending_action")
+        if entry is None:
+            return None
+        action, expires_at = entry
+        if time.time() > expires_at:
+            # Expired pending actions are treated as absent and dropped lazily.
+            self._data[session_id].pop("pending_action", None)
+            return None
+        return action
+
+    def clear_pending_action(self, session_id: str) -> None:
+        sess = self._data.get(session_id)
+        if sess is not None:
+            sess.pop("pending_action", None)
+
 
 class RedisSessionStore(SessionStore):
     """Redis-backed session store. Requires the `redis` package."""
@@ -94,6 +127,7 @@ class RedisSessionStore(SessionStore):
     _HISTORY_SUFFIX = ":history"
     _TOKEN_SUFFIX = ":token:"
     _KV_SUFFIX = ":kv:"
+    _PENDING_SUFFIX = ":pending_action"
 
     def __init__(
         self,
@@ -115,6 +149,9 @@ class RedisSessionStore(SessionStore):
 
     def _tkey(self, session_id: str, token: str) -> str:
         return f"aria:session:{session_id}{self._TOKEN_SUFFIX}{token}"
+
+    def _pkey(self, session_id: str) -> str:
+        return f"aria:session:{session_id}{self._PENDING_SUFFIX}"
 
     def get(self, session_id: str, key: str) -> object | None:
         val = self._r.get(self._kkey(session_id, key))
@@ -146,3 +183,15 @@ class RedisSessionStore(SessionStore):
         key = self._tkey(session_id, token)
         val = self._r.getdel(key)
         return json.loads(val) if val is not None else None
+
+    def set_pending_action(
+        self, session_id: str, action: dict, ttl_seconds: int = 300
+    ) -> None:
+        self._r.setex(self._pkey(session_id), ttl_seconds, json.dumps(action))
+
+    def get_pending_action(self, session_id: str) -> dict | None:
+        val = self._r.get(self._pkey(session_id))
+        return json.loads(val) if val is not None else None
+
+    def clear_pending_action(self, session_id: str) -> None:
+        self._r.delete(self._pkey(session_id))

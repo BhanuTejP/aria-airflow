@@ -1,0 +1,369 @@
+"""Agentic approval workflow (Phase 1) — dispatcher interceptor + auto-proposal.
+
+Covers the safety-critical state machine: propose → approve → execute with exact
+targets, RBAC re-enforced at execution, single-consume, TTL expiry, and the
+reject / unrelated branches. The feature is flag-gated; these tests force it on.
+"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from aria_plugin.config import AssistantSettings
+from aria_plugin.models.actions import PendingAction
+from aria_plugin.models.dag_models import DagRunState, TaskInstanceState
+from aria_plugin.models.requests import ChatRequest
+from aria_plugin.models.responses import (
+    ConfidenceLevel, FactAnswerResponse, PermissionDeniedResponse,
+    RunInvestigationResponse,
+)
+from aria_plugin.security.rbac import RBACService
+from aria_plugin.storage.session_store import InMemorySessionStore
+from aria_plugin.orchestration.workflow_dispatcher import WorkflowDispatcher
+
+EDIT_PERM = ["can_edit_dag_run"]
+
+
+def _make_ctx(agentic: bool = True):
+    settings = AssistantSettings(
+        _env_file=None,
+        AIRFLOW_ADAPTER="mock",
+        LLM_DEFAULT_MODEL="test-model",
+        ASSISTANT_AGENTIC_ACTIONS_ENABLED=agentic,
+    )
+    action_service = MagicMock()
+    action_service.execute_retry = AsyncMock(return_value=True)
+    task_service = MagicMock()
+    task_service.get_failed_tasks = AsyncMock(return_value=[])
+    task_service.get_task_instances = AsyncMock(return_value=[])
+    dag_run_service = MagicMock()
+    dag_run_service.get_run = AsyncMock(return_value=SimpleNamespace(state="running"))
+    llm = MagicMock()
+    llm._effective_default_model = MagicMock(return_value="test-model")
+    return SimpleNamespace(
+        settings=settings,
+        session_store=InMemorySessionStore(max_exchanges=20, ttl_seconds=600),
+        rbac=RBACService(),
+        action_service=action_service,
+        task_service=task_service,
+        dag_run_service=dag_run_service,
+        audit_service=SimpleNamespace(log_request=AsyncMock()),
+        llm_service=llm,
+    )
+
+
+def _dispatcher(ctx):
+    return WorkflowDispatcher(ctx=ctx)
+
+
+def _investigation_response(targets):
+    return RunInvestigationResponse(
+        summary="2 failed runs",
+        answer="Two DAGs failed.",
+        confidence=ConfidenceLevel.HIGH,
+        dag_id=targets[0]["dag_id"],
+        dag_run_id=targets[0]["run_id"],
+        action_targets=targets,
+    )
+
+
+# --------------------------- proposal injection --------------------------- #
+
+async def test_proposes_from_investigation_targets():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    req = ChatRequest(message="why did they fail", session_id="s1")
+    targets = [
+        {"dag_id": "etl", "run_id": "r1", "task_ids": ["a", "b"]},
+        {"dag_id": "ml", "run_id": "r2", "task_ids": ["c"]},
+    ]
+    resp = _investigation_response(targets)
+
+    proposed = await disp._maybe_propose_action(req, resp, EDIT_PERM)
+
+    assert proposed is True
+    assert "proceed? (yes / no)" in resp.answer
+    pending = ctx.session_store.get_pending_action("s1")
+    assert pending["action_type"] == "retry_failed"
+    assert pending["targets"] == targets
+
+
+async def test_no_proposal_without_permission():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    req = ChatRequest(message="why did they fail", session_id="s1")
+    resp = _investigation_response([{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}])
+
+    proposed = await disp._maybe_propose_action(req, resp, user_permissions=[])
+
+    assert proposed is False
+    assert ctx.session_store.get_pending_action("s1") is None
+    assert "permission" in resp.answer.lower()
+
+
+async def test_no_proposal_when_no_failed_tasks():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    req = ChatRequest(message="all good", session_id="s1")
+    resp = FactAnswerResponse(summary="", answer="No failures.", query_rows=[])
+
+    proposed = await disp._maybe_propose_action(req, resp, EDIT_PERM)
+    assert proposed is False
+    assert ctx.session_store.get_pending_action("s1") is None
+
+
+async def test_build_targets_from_query_rows_resolves_failed_tasks():
+    ctx = _make_ctx()
+    ctx.task_service.get_failed_tasks = AsyncMock(
+        return_value=[SimpleNamespace(task_id="t1"), SimpleNamespace(task_id="t2")]
+    )
+    disp = _dispatcher(ctx)
+    resp = FactAnswerResponse(
+        summary="", answer="2 failed runs",
+        query_rows=[
+            {"dag_id": "etl", "run_id": "r1"},
+            {"dag_id": "etl", "run_id": "r1"},  # duplicate collapsed
+            {"dag_id": "ml", "run_id": "r2"},
+        ],
+    )
+
+    targets = await disp._build_retry_targets(resp)
+
+    assert targets == [
+        {"dag_id": "etl", "run_id": "r1", "task_ids": ["t1", "t2"]},
+        {"dag_id": "ml", "run_id": "r2", "task_ids": ["t1", "t2"]},
+    ]
+
+
+# ----------------------------- execution path ----------------------------- #
+
+async def test_execute_pending_calls_action_service_with_exact_targets():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a", "b"]}],
+        requires_permission="can_edit_dag_run",
+    )
+
+    resp = await disp._execute_pending(pending, "s1", EDIT_PERM)
+
+    ctx.action_service.execute_retry.assert_awaited_once_with("etl", "r1", ["a", "b"])
+    assert isinstance(resp, FactAnswerResponse)
+    assert "✅" in resp.answer
+    # executed action is remembered for a later "did it work?"
+    stored = ctx.session_store.get("s1", "last_executed_action")
+    assert stored["targets"] == [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a", "b"]}]
+
+
+async def test_execute_pending_denied_without_permission():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+    )
+
+    resp = await disp._execute_pending(pending, "s1", user_permissions=[])
+
+    assert isinstance(resp, PermissionDeniedResponse)
+    ctx.action_service.execute_retry.assert_not_awaited()
+
+
+async def test_execute_pending_rejects_non_allowlisted_action():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    # Even with the permission, only retry_failed executes in Phase 1.
+    pending = PendingAction(
+        action_type="clear_downstream",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+    )
+    # grant the perm clear_downstream maps to so we isolate the allow-list guard
+    resp = await disp._execute_pending(pending, "s1", ["can_edit_dag_run"])
+
+    assert isinstance(resp, FactAnswerResponse)
+    assert "isn't supported" in resp.answer
+    ctx.action_service.execute_retry.assert_not_awaited()
+
+
+# --------------------------- interceptor branches ------------------------- #
+
+async def test_intercept_approve_executes_and_single_consumes():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+    )
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    req = ChatRequest(message="yes", session_id="s1")
+    result = await disp._intercept_pending_action(req, EDIT_PERM)
+
+    assert result is not None
+    resp, executed_type = result
+    assert executed_type == "retry_failed"
+    ctx.action_service.execute_retry.assert_awaited_once()
+    # single-consume: pending cleared, a second "yes" no longer intercepts
+    assert ctx.session_store.get_pending_action("s1") is None
+    assert await disp._intercept_pending_action(req, EDIT_PERM) is None
+
+
+async def test_intercept_reject_clears_without_executing():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(action_type="retry_failed", targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}])
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    req = ChatRequest(message="no", session_id="s1")
+    result = await disp._intercept_pending_action(req, EDIT_PERM)
+
+    assert result is not None
+    resp, executed_type = result
+    assert executed_type is None
+    ctx.action_service.execute_retry.assert_not_awaited()
+    assert ctx.session_store.get_pending_action("s1") is None
+
+
+async def test_intercept_unrelated_drops_and_falls_through():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(action_type="retry_failed", targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}])
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    req = ChatRequest(message="show me the logs", session_id="s1")
+    result = await disp._intercept_pending_action(req, EDIT_PERM)
+
+    assert result is None  # fall through to normal routing
+    assert ctx.session_store.get_pending_action("s1") is None  # proposal dropped
+
+
+async def test_intercept_expired_falls_through():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(action_type="retry_failed", targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}])
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=-1)
+
+    req = ChatRequest(message="yes", session_id="s1")
+    result = await disp._intercept_pending_action(req, EDIT_PERM)
+
+    assert result is None
+    ctx.action_service.execute_retry.assert_not_awaited()
+
+
+async def test_no_pending_action_falls_through():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    req = ChatRequest(message="yes", session_id="s1")
+    assert await disp._intercept_pending_action(req, EDIT_PERM) is None
+
+
+# ------------------------- end-to-end via dispatch ------------------------ #
+
+async def test_dispatch_approve_end_to_end():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a", "b"]}],
+    )
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    # intent router / workflow must NOT run on the approval turn
+    disp._intent_router.classify = AsyncMock(side_effect=AssertionError("should not route"))
+    disp._run_workflow = AsyncMock(side_effect=AssertionError("should not run workflow"))
+
+    req = ChatRequest(message="yes", session_id="s1")
+    resp = await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM)
+
+    ctx.action_service.execute_retry.assert_awaited_once_with("etl", "r1", ["a", "b"])
+    assert "✅" in resp.answer
+    ctx.audit_service.log_request.assert_awaited_once()
+
+
+async def test_dispatch_routes_action_followup_when_flag_on():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    ctx.session_store.set("s1", "last_executed_action", {
+        "action_type": "retry_failed",
+        "targets": [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        "executed_at": 0.0,
+    })
+    routing = SimpleNamespace(intent="action_followup", routing_source="keyword_rule", confidence=1.0)
+    disp._intent_router.classify = AsyncMock(return_value=routing)
+    disp._run_workflow = AsyncMock(side_effect=AssertionError("followup must not hit a workflow"))
+
+    req = ChatRequest(message="did it work?", session_id="s1")
+    resp = await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM)
+
+    assert "Outcome" in resp.answer
+    ctx.task_service.get_task_instances.assert_awaited()
+
+
+async def test_dispatch_action_followup_remaps_to_nl_query_when_flag_off():
+    ctx = _make_ctx(agentic=False)
+    disp = _dispatcher(ctx)
+    routing = SimpleNamespace(intent="action_followup", routing_source="keyword_rule", confidence=1.0)
+    disp._intent_router.classify = AsyncMock(return_value=routing)
+    captured = {}
+
+    async def fake_run_workflow(intent, *a, **k):
+        captured["intent"] = intent
+        return FactAnswerResponse(summary="", answer="data")
+    disp._run_workflow = fake_run_workflow
+
+    req = ChatRequest(message="did it work?", session_id="s1")
+    resp = await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM)
+
+    assert captured["intent"] == "nl_query"
+    assert resp.answer == "data"
+
+
+async def test_followup_without_prior_action_is_friendly():
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    req = ChatRequest(message="did it work?", session_id="s1")
+    resp = await disp._handle_action_followup(req)
+    assert "don't have a recent action" in resp.answer
+
+
+async def test_followup_reports_outcome_per_target():
+    ctx = _make_ctx()
+    ctx.task_service.get_task_instances = AsyncMock(return_value=[
+        SimpleNamespace(task_id="a", state=TaskInstanceState.SUCCESS),
+        SimpleNamespace(task_id="b", state=TaskInstanceState.FAILED),
+    ])
+    ctx.dag_run_service.get_run = AsyncMock(return_value=SimpleNamespace(state=DagRunState.RUNNING))
+    disp = _dispatcher(ctx)
+    ctx.session_store.set("s1", "last_executed_action", {
+        "action_type": "retry_failed",
+        "targets": [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a", "b"]}],
+        "executed_at": 0.0,
+    })
+
+    req = ChatRequest(message="did it work?", session_id="s1")
+    resp = await disp._handle_action_followup(req)
+
+    assert "✅ 1 succeeded (a)" in resp.answer
+    assert "❌ 1 still failing (b)" in resp.answer
+    assert "run is running" in resp.answer
+
+
+async def test_dispatch_flag_off_ignores_pending_action():
+    ctx = _make_ctx(agentic=False)
+    disp = _dispatcher(ctx)
+    pending = PendingAction(action_type="retry_failed", targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}])
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    routing = SimpleNamespace(intent="general_chat", routing_source="keyword", confidence=0.9)
+    disp._intent_router.classify = AsyncMock(return_value=routing)
+    disp._run_workflow = AsyncMock(return_value=FactAnswerResponse(summary="", answer="hi"))
+
+    req = ChatRequest(message="yes", session_id="s1")
+    resp = await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM)
+
+    # flag off → "yes" routed normally, action never fires
+    ctx.action_service.execute_retry.assert_not_awaited()
+    assert resp.answer == "hi"

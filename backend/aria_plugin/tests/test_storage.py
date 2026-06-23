@@ -27,6 +27,27 @@ async def test_session_store_confirmation_token():
     assert store.consume_confirmation_token("sess1", token) is None
 
 
+async def test_pending_action_set_get_clear():
+    store = InMemorySessionStore(max_exchanges=20, ttl_seconds=60)
+    action = {"action_type": "retry_failed", "targets": [{"dag_id": "etl", "run_id": "r1"}]}
+    store.set_pending_action("sess1", action, ttl_seconds=300)
+    assert store.get_pending_action("sess1") == action
+    store.clear_pending_action("sess1")
+    assert store.get_pending_action("sess1") is None
+
+
+async def test_pending_action_absent_returns_none():
+    store = InMemorySessionStore(max_exchanges=20, ttl_seconds=60)
+    assert store.get_pending_action("never-seen") is None
+
+
+async def test_pending_action_ttl_expiry():
+    store = InMemorySessionStore(max_exchanges=20, ttl_seconds=60)
+    store.set_pending_action("sess1", {"action_type": "retry_failed"}, ttl_seconds=-1)
+    # Already expired (expires_at in the past) → treated as absent.
+    assert store.get_pending_action("sess1") is None
+
+
 async def test_prompt_cache_hit():
     cache = PromptCache(default_ttl_seconds=60)
     cache.set("key1", "result1")

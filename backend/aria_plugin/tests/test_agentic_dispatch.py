@@ -677,6 +677,39 @@ async def test_allow_actions_false_does_not_park_safe_action_proposal():
     disp._run_workflow.assert_awaited_once()
 
 
+async def test_allow_actions_false_does_not_park_auto_proposal():
+    """C4: GET auto-proposal path must not park a PendingAction even when the response
+    has failed runs that would normally trigger an auto-proposal."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    targets = [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}]
+    routing = SimpleNamespace(intent="run_investigation", routing_source="keyword", confidence=0.9)
+    disp._intent_router.classify = AsyncMock(return_value=routing)
+    disp._run_workflow = AsyncMock(return_value=_investigation_response(targets))
+
+    req = ChatRequest(message="show me failed runs", session_id="s1")
+    await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM, allow_actions=False)
+
+    assert ctx.session_store.get_pending_action("s1") is None
+
+
+async def test_allow_actions_true_parks_auto_proposal():
+    """C4 inverse: POST auto-proposal path does park a PendingAction when response has failed runs."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    targets = [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}]
+    routing = SimpleNamespace(intent="run_investigation", routing_source="keyword", confidence=0.9)
+    disp._intent_router.classify = AsyncMock(return_value=routing)
+    disp._run_workflow = AsyncMock(return_value=_investigation_response(targets))
+
+    req = ChatRequest(message="show me failed runs", session_id="s1")
+    await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM, allow_actions=True)
+
+    pending = ctx.session_store.get_pending_action("s1")
+    assert pending is not None
+    assert pending["action_type"] == "retry_failed"
+
+
 # ----------------------- L2: enable_actions=False messaging ---------------- #
 
 def _make_ctx_actions_disabled(agentic: bool = True):

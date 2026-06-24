@@ -159,8 +159,9 @@ class WorkflowDispatcher:
 
         # Auto-proposal: if the response surfaced failed runs and the user can remediate,
         # park a PendingAction and append the approval prompt (feature-flagged).
+        # Skipped on GET (allow_actions=False) — GET must never write cross-turn state (C4).
         action_proposed = False
-        if self._ctx.settings.agentic_actions_enabled:
+        if self._ctx.settings.agentic_actions_enabled and allow_actions:
             action_proposed = await self._maybe_propose_action(
                 request, response, user_permissions or []
             )

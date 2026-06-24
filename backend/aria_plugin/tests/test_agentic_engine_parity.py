@@ -7,6 +7,7 @@ LangGraph cases skip automatically if the optional ``[agentic]`` extra isn't ins
 """
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -237,3 +238,28 @@ def test_build_engine_selects_by_setting():
     ctx.settings = AssistantSettings(_env_file=None, ASSISTANT_AGENTIC_ENGINE="langgraph")
     engine = build_engine(ctx)
     assert isinstance(engine, LangGraphAgenticEngine)
+
+
+@pytest.mark.parametrize("engine_name", _ENGINES)
+async def test_concurrent_approvals_execute_exactly_once(engine_name):
+    """Two simultaneous 'yes' for the same session must fire the action exactly once.
+
+    Builtin atomicity comes from the synchronous get+clear sequence (no await between
+    them in the asyncio event loop). LangGraph atomicity is enforced by the per-session
+    asyncio.Lock added in Task 2.2 (M2).
+    """
+    ctx = _ctx()
+    engine = _engine(engine_name, ctx)
+    await _propose_clear(engine)
+
+    results = await asyncio.gather(
+        engine.intercept(ChatRequest(message="yes", session_id="s1"), "u1", EDIT_PERM),
+        engine.intercept(ChatRequest(message="yes", session_id="s1"), "u1", EDIT_PERM),
+    )
+
+    executed = [r for r in results if r is not None]
+    nones = [r for r in results if r is None]
+    assert len(executed) == 1, "exactly one concurrent approval must succeed"
+    assert len(nones) == 1, "the second concurrent approval must return None"
+    assert ctx.action_service.execute_clear_downstream.await_count == 1
+    await _drain(ctx)

@@ -1,11 +1,14 @@
-"""LangGraph engine internals — Task 2.1 (M1): bound MemorySaver growth.
+"""LangGraph engine internals — Task 2.1 (M1) and Task 2.2 (M2).
 
-Verifies that resolved/expired proposals are removed from the checkpointer
+M1: Verifies that resolved/expired proposals are removed from the checkpointer
 and that the thread registry stays bounded across many sessions.
+M2: Verifies that concurrent approvals for the same session execute the action
+at most once (per-session asyncio.Lock).
 Skips automatically when the langgraph extra is not installed.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -194,3 +197,39 @@ async def test_expired_sessions_swept_during_new_proposal():
     assert "new-session" in engine._threads
     for i in range(n):
         assert not await _has_pending(engine, f"old-{i}"), f"old-{i} must have no pending proposal"
+
+
+# ----------------------------- concurrent approvals (M2) ----------------------------- #
+
+async def test_concurrent_approvals_execute_exactly_once():
+    """Two simultaneous 'yes' for the same session must fire the action exactly once."""
+    ctx = _ctx()
+    engine = _engine(ctx)
+    await _propose(engine, "s1")
+
+    results = await asyncio.gather(
+        engine.intercept(ChatRequest(message="yes", session_id="s1"), "u1", EDIT_PERM),
+        engine.intercept(ChatRequest(message="yes", session_id="s1"), "u1", EDIT_PERM),
+    )
+
+    executed = [r for r in results if r is not None]
+    nones = [r for r in results if r is None]
+    assert len(executed) == 1, "exactly one concurrent approval must succeed"
+    assert len(nones) == 1, "the second concurrent approval must return None"
+    assert ctx.action_service.execute_clear_downstream.await_count == 1
+
+
+async def test_concurrent_approvals_leave_no_residual_state():
+    """After two concurrent approvals, the thread registry and lock dict are clean."""
+    ctx = _ctx()
+    engine = _engine(ctx)
+    await _propose(engine, "s1")
+
+    await asyncio.gather(
+        engine.intercept(ChatRequest(message="yes", session_id="s1"), "u1", EDIT_PERM),
+        engine.intercept(ChatRequest(message="yes", session_id="s1"), "u1", EDIT_PERM),
+    )
+
+    assert "s1" not in engine._threads
+    assert "s1" not in engine._locks
+    assert not await _has_pending(engine, "s1")

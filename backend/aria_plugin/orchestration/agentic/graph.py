@@ -19,6 +19,7 @@ checkpoint completes after one resume), TTL (created_at checked on resume), allo
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
@@ -44,6 +45,8 @@ class LangGraphAgenticEngine(AgenticEngine):
         self._graph = self._build_graph()
         # session_id → created_at; used to sweep expired threads so MemorySaver doesn't grow unbounded.
         self._threads: dict[str, float] = {}
+        # Per-session lock: prevents concurrent approvals from double-executing (M2).
+        self._locks: dict[str, asyncio.Lock] = {}
 
     # ------------------------------- graph --------------------------------- #
 
@@ -88,9 +91,16 @@ class LangGraphAgenticEngine(AgenticEngine):
     def _config(self, session_id: str) -> dict:
         return {"configurable": {"thread_id": session_id}}
 
+    def _get_lock(self, session_id: str) -> asyncio.Lock:
+        """Return the per-session lock, creating it lazily."""
+        if session_id not in self._locks:
+            self._locks[session_id] = asyncio.Lock()
+        return self._locks[session_id]
+
     async def _delete_thread(self, session_id: str) -> None:
         """Remove a resolved/expired proposal from the checkpointer and the thread registry."""
         self._threads.pop(session_id, None)
+        self._locks.pop(session_id, None)
         try:
             await self._checkpointer.adelete_thread(session_id)
         except Exception as exc:  # pragma: no cover - defensive
@@ -107,18 +117,19 @@ class LangGraphAgenticEngine(AgenticEngine):
     async def _start(self, session_id: str, action_type: str, targets: list[dict], prompt: str) -> None:
         """Run propose → interrupt; the suspended checkpoint holds the proposal."""
         await self._sweep()
-        created = time.time()
-        self._threads[session_id] = created
-        await self._graph.ainvoke(
-            {
-                "session_id": session_id,
-                "action_type": action_type,
-                "targets": targets,
-                "prompt": prompt,
-                "created_at": created,
-            },
-            self._config(session_id),
-        )
+        async with self._get_lock(session_id):
+            created = time.time()
+            self._threads[session_id] = created
+            await self._graph.ainvoke(
+                {
+                    "session_id": session_id,
+                    "action_type": action_type,
+                    "targets": targets,
+                    "prompt": prompt,
+                    "created_at": created,
+                },
+                self._config(session_id),
+            )
 
     async def _pending_snapshot(self, session_id: str):
         try:
@@ -141,42 +152,43 @@ class LangGraphAgenticEngine(AgenticEngine):
         self, request: ChatRequest, user_id: str, user_permissions: list[str]
     ) -> tuple[BaseAssistantResponse, str | None] | None:
         await self._sweep()
-        snap = await self._pending_snapshot(request.session_id)
-        if snap is None:
-            return None
+        async with self._get_lock(request.session_id):
+            snap = await self._pending_snapshot(request.session_id)
+            if snap is None:
+                return None
 
-        # TTL parity: a stale proposal can't fire.
-        created = (snap.values or {}).get("created_at", 0.0)
-        if time.time() - created > self.ops.ctx.settings.action_token_ttl_seconds:
+            # TTL parity: a stale proposal can't fire.
+            created = (snap.values or {}).get("created_at", 0.0)
+            if time.time() - created > self.ops.ctx.settings.action_token_ttl_seconds:
+                await self._discard(request.session_id)
+                return None
+
+            decision = classify_confirmation(request.message)
+            log.info("[agentic/langgraph] pending action present, confirmation=%s session=%s",
+                     decision, request.session_id)
+            config = self._config(request.session_id)
+
+            if decision == "reject":
+                result = await self._graph.ainvoke(Command(resume={"decision": "reject"}), config)
+                await self._delete_thread(request.session_id)
+                return parse_assistant_response(result["response"]), None
+
+            if decision == "approve":
+                result = await self._graph.ainvoke(
+                    Command(resume={
+                        "decision": "approve",
+                        "user_id": user_id,
+                        "user_permissions": user_permissions,
+                    }),
+                    config,
+                )
+                await self._delete_thread(request.session_id)
+                return parse_assistant_response(result["response"]), result.get("executed_action_type")
+
+            # Unrelated → drop the proposal and fall through to normal routing.
+            # _discard handles deletion.
             await self._discard(request.session_id)
             return None
-
-        decision = classify_confirmation(request.message)
-        log.info("[agentic/langgraph] pending action present, confirmation=%s session=%s",
-                 decision, request.session_id)
-        config = self._config(request.session_id)
-
-        if decision == "reject":
-            result = await self._graph.ainvoke(Command(resume={"decision": "reject"}), config)
-            await self._delete_thread(request.session_id)
-            return parse_assistant_response(result["response"]), None
-
-        if decision == "approve":
-            result = await self._graph.ainvoke(
-                Command(resume={
-                    "decision": "approve",
-                    "user_id": user_id,
-                    "user_permissions": user_permissions,
-                }),
-                config,
-            )
-            await self._delete_thread(request.session_id)
-            return parse_assistant_response(result["response"]), result.get("executed_action_type")
-
-        # Unrelated → drop the proposal and fall through to normal routing.
-        # _discard handles deletion.
-        await self._discard(request.session_id)
-        return None
 
     async def maybe_propose(
         self, request: ChatRequest, response: BaseAssistantResponse, user_permissions: list[str]

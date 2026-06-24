@@ -110,6 +110,8 @@ class BuiltinAgenticEngine(AgenticEngine):
             session_id, pending.model_dump(),
             ttl_seconds=self.ops.ctx.settings.action_token_ttl_seconds,
         )
+        # L6: stash the stable id so the proposing-turn audit record can link to the execution.
+        self.ops.ctx.session_store.set(session_id, "last_proposed_action_id", pending.id)
         log.info("[agentic/builtin] parked pending %s targets=%d session=%s",
                  action_type, len(targets), session_id)
         return self.ops.proposal_prompt(action_type, targets, total_runs)

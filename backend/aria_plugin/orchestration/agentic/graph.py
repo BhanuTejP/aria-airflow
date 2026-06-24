@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from uuid import uuid4
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -70,7 +71,12 @@ class LangGraphAgenticEngine(AgenticEngine):
             return "execute" if state.get("decision") == "approve" else "cancel"
 
         async def execute(state: AgentState) -> dict:
-            pending = PendingAction(action_type=state["action_type"], targets=state["targets"])
+            # L6: reuse the id generated at propose time so propose↔execute audit rows share it.
+            pending = PendingAction(
+                id=state.get("pending_action_id") or uuid4().hex,
+                action_type=state["action_type"],
+                targets=state["targets"],
+            )
             resp = await ops.run_action(
                 pending, state["session_id"], state.get("exec_user_id", ""), state.get("exec_perms", []),
             )
@@ -118,7 +124,9 @@ class LangGraphAgenticEngine(AgenticEngine):
         for sid in expired:
             await self._delete_thread(sid)
 
-    async def _start(self, session_id: str, action_type: str, targets: list[dict], prompt: str) -> None:
+    async def _start(
+        self, session_id: str, action_type: str, targets: list[dict], prompt: str, pending_action_id: str = ""
+    ) -> None:
         """Run propose → interrupt; the suspended checkpoint holds the proposal."""
         await self._sweep()
         # Replace any existing parked proposal so proposals are never stacked (C3).
@@ -133,6 +141,7 @@ class LangGraphAgenticEngine(AgenticEngine):
                     "action_type": action_type,
                     "targets": targets,
                     "prompt": prompt,
+                    "pending_action_id": pending_action_id,
                     "created_at": created,
                 },
                 self._config(session_id),
@@ -230,8 +239,11 @@ class LangGraphAgenticEngine(AgenticEngine):
         if note is not None:
             response.answer = f"{response.answer}\n\n{note}"
             return False
+        pending_action_id = uuid4().hex
         prompt = self.ops.proposal_prompt(action_type, targets, total_runs)
-        await self._start(request.session_id, action_type, targets, prompt)
+        await self._start(request.session_id, action_type, targets, prompt, pending_action_id)
+        # L6: stash the stable id so the proposing-turn audit record can link to the execution.
+        self.ops.ctx.session_store.set(request.session_id, "last_proposed_action_id", pending_action_id)
         response.answer = f"{response.answer}\n\n{prompt}"
         log.info("[agentic/langgraph] parked pending %s targets=%d session=%s",
                  action_type, len(targets), request.session_id)
@@ -252,6 +264,9 @@ class LangGraphAgenticEngine(AgenticEngine):
         )
         if not res.proceed:
             return res.response, False
+        pending_action_id = uuid4().hex
         prompt = self.ops.proposal_prompt(res.action_type, res.targets)
-        await self._start(request.session_id, res.action_type, res.targets, prompt)
+        await self._start(request.session_id, res.action_type, res.targets, prompt, pending_action_id)
+        # L6: stash the stable id so the proposing-turn audit record can link to the execution.
+        self.ops.ctx.session_store.set(request.session_id, "last_proposed_action_id", pending_action_id)
         return self.ops.fact(prompt, summary="Action proposed"), True

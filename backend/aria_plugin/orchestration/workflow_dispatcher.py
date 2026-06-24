@@ -227,6 +227,10 @@ class WorkflowDispatcher:
                 pending_action_id = audit_data.get("pending_action_id")
                 action_executed = action_outcome in {"executed", "partial"}
                 action_type = action_type or audit_data.get("action_type")
+        elif action_recommended:
+            # L6: link the proposing-turn audit row to the same id that will appear on the
+            # execution-turn row, enabling a full propose→approve→execute join.
+            pending_action_id = self._ctx.session_store.get(request.session_id, "last_proposed_action_id")
 
         pc = page_context
         record = AuditRecord(

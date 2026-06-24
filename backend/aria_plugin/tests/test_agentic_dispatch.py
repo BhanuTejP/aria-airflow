@@ -1017,6 +1017,67 @@ async def test_dispatch_followup_passes_user_id():
     assert "don't have a recent action" in resp.answer
 
 
+# ----------------------- L6: joinable propose→execute audit linkage --------- #
+
+async def test_audit_propose_and_execute_share_pending_action_id():
+    """L6: the proposing-turn and execution-turn audit records share the same
+    pending_action_id so the full propose→approve→execute trail is joinable."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    targets = [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}]
+    routing = SimpleNamespace(intent="run_investigation", routing_source="keyword", confidence=0.9)
+    disp._intent_router.classify = AsyncMock(return_value=routing)
+    disp._run_workflow = AsyncMock(return_value=_investigation_response(targets))
+
+    # Proposing turn — triggers auto-proposal via maybe_propose
+    req1 = ChatRequest(message="why did it fail", session_id="s1")
+    await disp.dispatch(req1, user_id="u1", user_permissions=EDIT_PERM)
+    propose_record = ctx.audit_service.log_request.call_args_list[-1][0][0]
+    assert propose_record.action_recommended is True
+    assert propose_record.pending_action_id is not None
+
+    # Approval turn — executes the parked action
+    req2 = ChatRequest(message="yes", session_id="s1")
+    await disp.dispatch(req2, user_id="u1", user_permissions=EDIT_PERM)
+    execute_record = ctx.audit_service.log_request.call_args_list[-1][0][0]
+    assert execute_record.action_executed is True
+    assert execute_record.pending_action_id is not None
+
+    assert propose_record.pending_action_id == execute_record.pending_action_id
+    await _drain(ctx)
+
+
+async def test_audit_safe_action_propose_and_execute_share_pending_action_id():
+    """L6: same linkage for the explicit safe_action (propose_safe_action) path."""
+    from aria_plugin.models.requests import PageContext
+    ctx = _make_ctx()
+    ctx.task_service.get_failed_tasks = AsyncMock(
+        return_value=[SimpleNamespace(task_id="t1")]
+    )
+    disp = _dispatcher(ctx)
+    req = ChatRequest(message="clear the downstream tasks for that run", session_id="s2")
+    pc = PageContext(dag_id="etl", dag_run_id="r1")
+
+    # Proposing turn via propose_safe_action
+    resp, proposed = await disp._propose_safe_action(req, pc, [], EDIT_PERM, "m")
+    assert proposed is True
+    proposed_id = ctx.session_store.get("s2", "last_proposed_action_id")
+    assert proposed_id is not None
+
+    # Approve the parked action
+    pending_raw = ctx.session_store.get_pending_action("s2")
+    assert pending_raw is not None
+    assert pending_raw["id"] == proposed_id
+
+    # Execute and confirm the id flows through to last_action_audit
+    from aria_plugin.models.actions import PendingAction as PA
+    pending = PA.model_validate(pending_raw)
+    await disp._execute_pending(pending, "s2", "u1", EDIT_PERM)
+    audit = ctx.session_store.get("s2", "last_action_audit")
+    assert audit["pending_action_id"] == proposed_id
+    await _drain(ctx)
+
+
 # ----------------------- L5: no dangling channel on poller spawn failure --- #
 
 async def test_spawn_poller_failure_leaves_no_channel():

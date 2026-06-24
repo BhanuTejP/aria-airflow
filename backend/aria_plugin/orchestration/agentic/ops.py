@@ -199,6 +199,11 @@ class AgenticOps:
         ctx = self.ctx
         if not ctx.rbac.can_perform_action(pending.action_type, user_permissions):
             required = ctx.rbac.get_required_permission(pending.action_type) or "unknown"
+            ctx.session_store.set(session_id, "last_action_audit", {
+                "outcome": "denied",
+                "pending_action_id": pending.id,
+                "action_type": pending.action_type,
+            })
             return PermissionDeniedResponse(
                 summary="Permission denied",
                 answer=(
@@ -211,6 +216,11 @@ class AgenticOps:
 
         spec = agentic_actions.get(pending.action_type)
         if spec is None:
+            ctx.session_store.set(session_id, "last_action_audit", {
+                "outcome": "noop",
+                "pending_action_id": pending.id,
+                "action_type": pending.action_type,
+            })
             return self.fact(f"The action '{pending.action_type}' isn't supported yet.")
         executor = getattr(ctx.action_service, spec.executor)
 
@@ -231,20 +241,33 @@ class AgenticOps:
 
         triggered = [t["dag_id"] for t in triggered_targets]
         if triggered and not failures:
+            outcome = "executed"
             answer = f"{spec.gerund}… ✅ Triggered {spec.short_label} on {', '.join(triggered)}."
         elif triggered and failures:
+            outcome = "partial"
             answer = (
                 f"Triggered {spec.short_label} on {', '.join(triggered)}. "
                 f"Could not {spec.short_label}: {'; '.join(failures)}."
             )
         elif failures:
+            outcome = "failed"
             answer = f"Couldn't trigger the {spec.short_label}: {'; '.join(failures)}."
         else:
+            ctx.session_store.set(session_id, "last_action_audit", {
+                "outcome": "noop",
+                "pending_action_id": pending.id,
+                "action_type": pending.action_type,
+            })
             return self.fact(
                 f"There was nothing to {spec.short_label} — no failed tasks resolved for the proposed action.",
                 summary="Action executed",
             )
 
+        ctx.session_store.set(session_id, "last_action_audit", {
+            "outcome": outcome,
+            "pending_action_id": pending.id,
+            "action_type": pending.action_type,
+        })
         ctx.session_store.set(session_id, "last_executed_action", {
             "action_type": pending.action_type,
             "targets": triggered_targets,

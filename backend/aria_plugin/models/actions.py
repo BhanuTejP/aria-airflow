@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
@@ -18,6 +19,7 @@ class PendingAction(BaseModel):
     re-parsed from prose at execution.
     """
 
+    id: str = Field(default_factory=lambda: uuid4().hex)
     action_type: str
     targets: list[dict] = Field(default_factory=list)
     label: str = ""

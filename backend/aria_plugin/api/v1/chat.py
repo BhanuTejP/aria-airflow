@@ -57,7 +57,7 @@ async def chat_stream(
     perms = await ctx.airflow_adapter.get_user_permissions(_extract_token(http_request))
     dispatcher = WorkflowDispatcher(ctx=ctx)
     request = ChatRequest(message=message, session_id=session_id, model=model)
-    response = await dispatcher.dispatch(request, user_id=user_id, user_permissions=perms)
+    response = await dispatcher.dispatch(request, user_id=user_id, user_permissions=perms, allow_actions=False)
 
     async def event_generator():
         answer = response.answer or response.summary or ""

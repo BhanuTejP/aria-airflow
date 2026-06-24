@@ -45,6 +45,7 @@ class WorkflowDispatcher:
         request: ChatRequest,
         user_id: str = "unknown",
         user_permissions: list[str] | None = None,
+        allow_actions: bool = True,
     ) -> BaseAssistantResponse:
         start = time.monotonic()
         history = self._ctx.session_store.get_history(request.session_id)
@@ -52,7 +53,8 @@ class WorkflowDispatcher:
 
         # Agentic pre-routing interceptor: if an action is parked awaiting approval,
         # the next turn is interpreted as a confirmation BEFORE normal intent routing.
-        if self._ctx.settings.agentic_actions_enabled:
+        # Skipped on GET endpoints (allow_actions=False) — GET must never execute mutations.
+        if self._ctx.settings.agentic_actions_enabled and allow_actions:
             intercepted = await self._intercept_pending_action(request, user_id, user_permissions or [])
             if intercepted is not None:
                 response, executed_type = intercepted
@@ -110,7 +112,8 @@ class WorkflowDispatcher:
         # safe_action: when agentic actions are on, an explicit action request goes
         # through the conversational propose → approve → execute → poll machine instead
         # of the legacy dry-run/confirmation-token path.
-        if routing.intent == "safe_action" and self._ctx.settings.agentic_actions_enabled:
+        # Skipped on GET (allow_actions=False) to avoid parking a PendingAction on a non-POST.
+        if routing.intent == "safe_action" and self._ctx.settings.agentic_actions_enabled and allow_actions:
             response, proposed = await self._propose_safe_action(
                 request, enriched, history, user_permissions or [], effective_model
             )
@@ -207,6 +210,16 @@ class WorkflowDispatcher:
             {"user": request.message, "assistant": history_text},
         )
 
+        action_outcome: str | None = None
+        pending_action_id: str | None = None
+        if intent == "agentic_approval":
+            audit_data = self._ctx.session_store.get(request.session_id, "last_action_audit")
+            if audit_data:
+                action_outcome = audit_data.get("outcome")
+                pending_action_id = audit_data.get("pending_action_id")
+                action_executed = action_outcome in {"executed", "partial"}
+                action_type = action_type or audit_data.get("action_type")
+
         pc = page_context
         record = AuditRecord(
             session_id=request.session_id,
@@ -223,6 +236,8 @@ class WorkflowDispatcher:
             action_recommended=action_recommended,
             action_executed=action_executed,
             action_type=action_type,
+            action_outcome=action_outcome,
+            pending_action_id=pending_action_id,
         )
         await self._ctx.audit_service.log_request(record)
 

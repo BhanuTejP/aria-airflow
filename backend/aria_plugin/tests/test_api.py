@@ -224,6 +224,47 @@ async def test_action_progress_stream_denies_other_user(fake_ctx):
 
 
 @pytest.mark.asyncio
+async def test_get_stream_passes_allow_actions_false(fake_ctx):
+    """GET /chat/stream must pass allow_actions=False so the dispatcher never executes mutations."""
+    from aria_plugin.models.responses import FactAnswerResponse
+
+    fake_response = FactAnswerResponse(summary="ok", answer="hello")
+    fake_ctx.airflow_adapter.get_user_permissions = AsyncMock(return_value=["viewer"])
+
+    with patch("aria_plugin.api.v1.chat.WorkflowDispatcher") as MockDispatcher:
+        mock_dispatcher = MockDispatcher.return_value
+        mock_dispatcher.dispatch = AsyncMock(return_value=fake_response)
+
+        app = _make_app(fake_ctx)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            await client.get("/chat/stream", params={"message": "yes", "session_id": "sess-c2"})
+
+    _, kwargs = mock_dispatcher.dispatch.call_args
+    assert kwargs.get("allow_actions") is False
+
+
+@pytest.mark.asyncio
+async def test_post_chat_passes_allow_actions_true(fake_ctx):
+    """POST /chat must leave allow_actions=True (default) so the dispatcher can execute mutations."""
+    from aria_plugin.models.responses import FactAnswerResponse
+
+    fake_response = FactAnswerResponse(summary="ok", answer="hello")
+    fake_ctx.airflow_adapter.get_user_permissions = AsyncMock(return_value=["viewer"])
+
+    with patch("aria_plugin.api.v1.chat.WorkflowDispatcher") as MockDispatcher:
+        mock_dispatcher = MockDispatcher.return_value
+        mock_dispatcher.dispatch = AsyncMock(return_value=fake_response)
+
+        app = _make_app(fake_ctx)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            await client.post("/chat", json={"message": "yes", "session_id": "sess-c2"})
+
+    _, kwargs = mock_dispatcher.dispatch.call_args
+    # allow_actions should be True (explicit or default — either way, not False)
+    assert kwargs.get("allow_actions", True) is True
+
+
+@pytest.mark.asyncio
 async def test_models_endpoint_returns_list(fake_ctx):
     fake_ctx.settings.llm_default_model = "meta-llama/llama-3.1-8b-instruct:free"
 

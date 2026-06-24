@@ -27,5 +27,7 @@ class AuditRecord(BaseModel):
     action_recommended: bool = False
     action_executed: bool = False
     action_type: str | None = None
+    action_outcome: str | None = None
+    pending_action_id: str | None = None
     redactions_applied: int = 0
     error: str | None = None

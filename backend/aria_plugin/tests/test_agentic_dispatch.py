@@ -509,3 +509,126 @@ async def test_dispatch_flag_off_ignores_pending_action():
     # flag off → "yes" routed normally, action never fires
     ctx.action_service.execute_retry.assert_not_awaited()
     assert resp.answer == "hi"
+
+
+# ----------------------- C2: GET non-mutating (allow_actions=False) --------- #
+
+async def test_allow_actions_false_does_not_execute_parked_action():
+    """GET /chat/stream passes allow_actions=False — a 'yes' must not fire the executor."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        requires_permission="can_edit_dag_run",
+    )
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    routing = SimpleNamespace(intent="general_chat", routing_source="keyword", confidence=0.9)
+    disp._intent_router.classify = AsyncMock(return_value=routing)
+    disp._run_workflow = AsyncMock(return_value=FactAnswerResponse(summary="", answer="normal answer"))
+
+    req = ChatRequest(message="yes", session_id="s1")
+    resp = await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM, allow_actions=False)
+
+    ctx.action_service.execute_retry.assert_not_awaited()
+    assert resp.answer == "normal answer"
+
+
+async def test_allow_actions_true_executes_parked_action():
+    """POST /chat passes allow_actions=True (default) — a 'yes' must fire the executor."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        requires_permission="can_edit_dag_run",
+    )
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    req = ChatRequest(message="yes", session_id="s1")
+    resp = await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM, allow_actions=True)
+
+    ctx.action_service.execute_retry.assert_awaited_once()
+    assert "Triggering" in resp.answer or "retry" in resp.answer.lower()
+    await _drain(ctx)
+
+
+# ----------------------- L1: audit outcome accuracy ----------------------- #
+
+async def test_audit_approved_sets_executed_outcome():
+    """Approve path: audit record has action_outcome='executed' and action_executed=True."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        requires_permission="can_edit_dag_run",
+    )
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    req = ChatRequest(message="yes", session_id="s1")
+    await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM)
+
+    record = ctx.audit_service.log_request.call_args[0][0]
+    assert record.action_outcome == "executed"
+    assert record.action_executed is True
+    assert record.pending_action_id == pending.id
+    await _drain(ctx)
+
+
+async def test_audit_approved_without_permission_sets_denied():
+    """RBAC denial at execution: action_outcome='denied', action_executed=False."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        requires_permission="can_edit_dag_run",
+    )
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    req = ChatRequest(message="yes", session_id="s1")
+    await disp.dispatch(req, user_id="u1", user_permissions=[])
+
+    record = ctx.audit_service.log_request.call_args[0][0]
+    assert record.action_outcome == "denied"
+    assert record.action_executed is False
+    ctx.action_service.execute_retry.assert_not_awaited()
+
+
+async def test_audit_all_targets_fail_sets_failed():
+    """All executors raise: action_outcome='failed', action_executed=False."""
+    ctx = _make_ctx()
+    ctx.action_service.execute_retry = AsyncMock(side_effect=Exception("network error"))
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        requires_permission="can_edit_dag_run",
+    )
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    req = ChatRequest(message="yes", session_id="s1")
+    await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM)
+
+    record = ctx.audit_service.log_request.call_args[0][0]
+    assert record.action_outcome == "failed"
+    assert record.action_executed is False
+
+
+async def test_allow_actions_false_does_not_park_safe_action_proposal():
+    """GET does not park a PendingAction even when routing.intent == 'safe_action'."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    routing = SimpleNamespace(intent="safe_action", routing_source="keyword_rule", confidence=1.0)
+    disp._intent_router.classify = AsyncMock(return_value=routing)
+    sentinel = FactAnswerResponse(summary="", answer="legacy path")
+    disp._run_workflow = AsyncMock(return_value=sentinel)
+
+    req = ChatRequest(message="retry the failed tasks", session_id="s1")
+    await disp.dispatch(req, user_id="u1", user_permissions=EDIT_PERM, allow_actions=False)
+
+    # agentic proposal branch skipped → nothing parked
+    assert ctx.session_store.get_pending_action("s1") is None
+    disp._run_workflow.assert_awaited_once()

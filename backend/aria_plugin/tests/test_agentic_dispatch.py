@@ -140,12 +140,13 @@ async def test_build_targets_from_query_rows_resolves_failed_tasks():
         ],
     )
 
-    targets = await disp._agentic.ops.build_retry_targets(resp)
+    targets, total = await disp._agentic.ops.build_retry_targets(resp)
 
     assert targets == [
         {"dag_id": "etl", "run_id": "r1", "task_ids": ["t1", "t2"]},
         {"dag_id": "ml", "run_id": "r2", "task_ids": ["t1", "t2"]},
     ]
+    assert total == 2
 
 
 # ----------------------------- execution path ----------------------------- #
@@ -726,3 +727,68 @@ async def test_run_action_disabled_returns_single_clear_message():
     audit = ctx.session_store.get("s1", "last_action_audit")
     assert audit["outcome"] == "denied"
     assert audit["pending_action_id"] == pending.id
+
+
+# ----------------------- L3: trigger-line cosmetics ----------------------- #
+
+async def test_trigger_line_deduplicates_dag_ids():
+    """Multiple runs of the same DAG appear once in the trigger line, not duplicated."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[
+            {"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]},
+            {"dag_id": "etl", "run_id": "r2", "task_ids": ["b"]},
+            {"dag_id": "ml", "run_id": "r3", "task_ids": ["c"]},
+        ],
+        requires_permission="can_edit_dag_run",
+    )
+
+    resp = await disp._execute_pending(pending, "s1", "u1", EDIT_PERM)
+
+    assert isinstance(resp, FactAnswerResponse)
+    assert "✅" in resp.answer
+    # "etl" appears exactly once despite two runs being triggered
+    assert resp.answer.count("etl") == 1
+    assert "ml" in resp.answer
+    await _drain(ctx)
+
+
+async def test_trigger_line_shows_cap_note_when_total_runs_exceeds_targets():
+    """When total_runs > len(targets), the trigger line includes '(first N of M runs)'."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[
+            {"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]},
+            {"dag_id": "ml", "run_id": "r2", "task_ids": ["b"]},
+        ],
+        total_runs=8,
+        requires_permission="can_edit_dag_run",
+    )
+
+    resp = await disp._execute_pending(pending, "s1", "u1", EDIT_PERM)
+
+    assert isinstance(resp, FactAnswerResponse)
+    assert "(first 2 of 8 runs)" in resp.answer
+    await _drain(ctx)
+
+
+async def test_proposal_shows_cap_note_when_total_runs_exceeds_targets():
+    """Proposal copy includes '(first N of M)' when build_retry_targets was capped."""
+    ctx = _make_ctx()
+    ctx.task_service.get_failed_tasks = AsyncMock(
+        return_value=[SimpleNamespace(task_id="t1")]
+    )
+    disp = _dispatcher(ctx)
+    # 6 unique rows → 5 cap; all have failures → total_eligible == 6
+    query_rows = [{"dag_id": f"dag{i}", "run_id": f"r{i}"} for i in range(6)]
+    resp = FactAnswerResponse(summary="", answer="runs", query_rows=query_rows)
+    req = ChatRequest(message="why did they fail", session_id="s1")
+
+    proposed = await disp._maybe_propose_action(req, resp, EDIT_PERM)
+
+    assert proposed is True
+    assert "(first 5 of 6)" in resp.answer

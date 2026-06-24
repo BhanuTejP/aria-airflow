@@ -22,6 +22,7 @@ class PendingAction(BaseModel):
     id: str = Field(default_factory=lambda: uuid4().hex)
     action_type: str
     targets: list[dict] = Field(default_factory=list)
+    total_runs: int = 0
     label: str = ""
     created_at: float = Field(default_factory=time.time)
     proposing_session: str = ""

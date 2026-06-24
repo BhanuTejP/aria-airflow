@@ -69,20 +69,21 @@ class AgenticOps:
             model=effective_model,
         )
 
-    def proposal_prompt(self, action_type: str, targets: list[dict]) -> str:
+    def proposal_prompt(self, action_type: str, targets: list[dict], total_runs: int = 0) -> str:
         """Pure proposal copy (no persistence). Used by both engines."""
         spec = agentic_actions.get(action_type)
         n_runs = len(targets)
         n_tasks = sum(len(t["task_ids"]) for t in targets)
+        cap_note = f" (first {n_runs} of {total_runs})" if total_runs > n_runs else ""
         prompt = (
-            f"I can {spec.proposal_phrase} — {n_tasks} task(s) across {n_runs} run(s). "
+            f"I can {spec.proposal_phrase} — {n_tasks} task(s) across {n_runs} run(s){cap_note}. "
             "Want me to proceed? (yes / no)"
         )
         if spec.caution:
             prompt = f"{spec.caution}\n\n{prompt}"
         return prompt
 
-    def make_pending(self, session_id: str, action_type: str, targets: list[dict]) -> PendingAction:
+    def make_pending(self, session_id: str, action_type: str, targets: list[dict], total_runs: int = 0) -> PendingAction:
         spec = agentic_actions.get(action_type)
         required = self.ctx.rbac.get_required_permission(action_type) or "can_edit_dag_run"
         n_runs = len(targets)
@@ -90,6 +91,7 @@ class AgenticOps:
         return PendingAction(
             action_type=action_type,
             targets=targets,
+            total_runs=total_runs,
             label=f"{spec.short_label} {n_tasks} failed task(s) across {n_runs} run(s)",
             proposing_session=session_id,
             requires_permission=required,
@@ -97,20 +99,25 @@ class AgenticOps:
 
     # --------------------------- target resolution ------------------------- #
 
-    async def build_retry_targets(self, response: BaseAssistantResponse) -> list[dict]:
+    async def build_retry_targets(self, response: BaseAssistantResponse) -> tuple[list[dict], int]:
         """Exact {dag_id, run_id, task_ids} retry targets from a response. Prefers an
         investigation's structured ``action_targets``; else resolves failed tasks per
-        nl_query ``query_rows`` (dag_id, run_id). Capped at 5 runs."""
+        nl_query ``query_rows`` (dag_id, run_id). Capped at 5 runs.
+
+        Returns (targets, total_eligible) where total_eligible is the full count of
+        runs with failed tasks before the cap — use it to surface "(first 5 of N)"."""
         action_targets = getattr(response, "action_targets", None)
         if action_targets:
-            return [t for t in action_targets if t.get("run_id") and t.get("task_ids")][:5]
+            eligible = [t for t in action_targets if t.get("run_id") and t.get("task_ids")]
+            return eligible[:5], len(eligible)
 
         query_rows = getattr(response, "query_rows", None)
         if not query_rows:
-            return []
+            return [], 0
 
         seen: set[tuple[str, str]] = set()
         targets: list[dict] = []
+        total_eligible = 0
         for r in query_rows:
             dag_id = r.get("dag_id")
             run_id = r.get("run_id")
@@ -128,10 +135,10 @@ class AgenticOps:
                 continue
             task_ids = [t.task_id for t in failed]
             if task_ids:
-                targets.append({"dag_id": dag_id, "run_id": run_id, "task_ids": task_ids})
-            if len(targets) >= 5:
-                break
-        return targets
+                total_eligible += 1
+                if len(targets) < 5:
+                    targets.append({"dag_id": dag_id, "run_id": run_id, "task_ids": task_ids})
+        return targets, total_eligible
 
     async def resolve_safe_action(
         self,
@@ -250,14 +257,19 @@ class AgenticOps:
                 log.error("[agentic] %s failed for %s/%s: %s", spec.action_type, dag_id, run_id, exc)
                 failures.append(f"{dag_id}: {exc}")
 
-        triggered = [t["dag_id"] for t in triggered_targets]
+        triggered = list(dict.fromkeys(t["dag_id"] for t in triggered_targets))
+        n_triggered_runs = len(triggered_targets)
+        cap_note = (
+            f" (first {n_triggered_runs} of {pending.total_runs} runs)"
+            if pending.total_runs > n_triggered_runs else ""
+        )
         if triggered and not failures:
             outcome = "executed"
-            answer = f"{spec.gerund}… ✅ Triggered {spec.short_label} on {', '.join(triggered)}."
+            answer = f"{spec.gerund}… ✅ Triggered {spec.short_label} on {', '.join(triggered)}{cap_note}."
         elif triggered and failures:
             outcome = "partial"
             answer = (
-                f"Triggered {spec.short_label} on {', '.join(triggered)}. "
+                f"Triggered {spec.short_label} on {', '.join(triggered)}{cap_note}. "
                 f"Could not {spec.short_label}: {'; '.join(failures)}."
             )
         elif failures:

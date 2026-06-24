@@ -193,7 +193,7 @@ class LangGraphAgenticEngine(AgenticEngine):
     async def maybe_propose(
         self, request: ChatRequest, response: BaseAssistantResponse, user_permissions: list[str]
     ) -> bool:
-        targets = await self.ops.build_retry_targets(response)
+        targets, total_runs = await self.ops.build_retry_targets(response)
         if not targets:
             return False
 
@@ -206,7 +206,7 @@ class LangGraphAgenticEngine(AgenticEngine):
         if note is not None:
             response.answer = f"{response.answer}\n\n{note}"
             return False
-        prompt = self.ops.proposal_prompt(action_type, targets)
+        prompt = self.ops.proposal_prompt(action_type, targets, total_runs)
         await self._start(request.session_id, action_type, targets, prompt)
         response.answer = f"{response.answer}\n\n{prompt}"
         log.info("[agentic/langgraph] parked pending %s targets=%d session=%s",

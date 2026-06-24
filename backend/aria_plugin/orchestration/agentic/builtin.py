@@ -50,7 +50,7 @@ class BuiltinAgenticEngine(AgenticEngine):
     async def maybe_propose(
         self, request: ChatRequest, response: BaseAssistantResponse, user_permissions: list[str]
     ) -> bool:
-        targets = await self.ops.build_retry_targets(response)
+        targets, total_runs = await self.ops.build_retry_targets(response)
         if not targets:
             return False
 
@@ -64,7 +64,7 @@ class BuiltinAgenticEngine(AgenticEngine):
             response.answer = f"{response.answer}\n\n{note}"
             return False
 
-        prompt = self._store_and_prompt(request.session_id, action_type, targets)
+        prompt = self._store_and_prompt(request.session_id, action_type, targets, total_runs)
         response.answer = f"{response.answer}\n\n{prompt}"
         return True
 
@@ -86,12 +86,12 @@ class BuiltinAgenticEngine(AgenticEngine):
         prompt = self._store_and_prompt(request.session_id, res.action_type, res.targets)
         return self.ops.fact(prompt, summary="Action proposed"), True
 
-    def _store_and_prompt(self, session_id: str, action_type: str, targets: list[dict]) -> str:
-        pending = self.ops.make_pending(session_id, action_type, targets)
+    def _store_and_prompt(self, session_id: str, action_type: str, targets: list[dict], total_runs: int = 0) -> str:
+        pending = self.ops.make_pending(session_id, action_type, targets, total_runs)
         self.ops.ctx.session_store.set_pending_action(
             session_id, pending.model_dump(),
             ttl_seconds=self.ops.ctx.settings.action_token_ttl_seconds,
         )
         log.info("[agentic/builtin] parked pending %s targets=%d session=%s",
                  action_type, len(targets), session_id)
-        return self.ops.proposal_prompt(action_type, targets)
+        return self.ops.proposal_prompt(action_type, targets, total_runs)

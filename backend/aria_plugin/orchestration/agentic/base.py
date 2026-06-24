@@ -22,7 +22,13 @@ class AgenticEngine(ABC):
         self, request: ChatRequest, user_id: str, user_permissions: list[str]
     ) -> tuple[BaseAssistantResponse, str | None] | None:
         """On the turn after a proposal: execute on approval, clear on rejection, or
-        return None to fall through to normal routing (no/expired/unrelated)."""
+        return None to fall through to normal routing (no/expired/unrelated).
+        Unrelated turns preserve the pending proposal for the next turn."""
+
+    @abstractmethod
+    async def get_pending_reminder(self, session_id: str) -> str | None:
+        """Return a one-line reminder if a live proposal is parked for this session, else None.
+        Called after answering a clarifying/unrelated turn to re-surface the proposal."""
 
     @abstractmethod
     async def maybe_propose(

@@ -56,9 +56,14 @@ class BuiltinAgenticEngine(AgenticEngine):
             )
             return resp, pending.action_type
 
-        # Unrelated → drop the proposal and continue to normal routing.
-        store.clear_pending_action(request.session_id)
+        # Unrelated → preserve the proposal for the next turn (C3); fall through to routing.
         return None
+
+    async def get_pending_reminder(self, session_id: str) -> str | None:
+        raw = self.ops.ctx.session_store.get_pending_action(session_id)
+        if raw is None:
+            return None
+        return self.ops.pending_reminder(raw["action_type"], raw.get("targets", []))
 
     async def maybe_propose(
         self, request: ChatRequest, response: BaseAssistantResponse, user_permissions: list[str]

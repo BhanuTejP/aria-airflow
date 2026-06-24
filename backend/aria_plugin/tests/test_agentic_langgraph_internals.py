@@ -105,16 +105,18 @@ async def test_thread_deleted_after_reject():
     assert "s1" not in engine._threads
 
 
-async def test_thread_deleted_after_unrelated_discard():
+async def test_thread_preserved_after_unrelated_turn():
+    """C3: unrelated turn must NOT delete the thread — the proposal is kept for the next turn."""
     ctx = _ctx()
     engine = _engine(ctx)
     await _propose(engine, "s1")
     assert await _has_pending(engine, "s1")
 
-    await engine.intercept(ChatRequest(message="show me the logs", session_id="s1"), "u1", EDIT_PERM)
+    out = await engine.intercept(ChatRequest(message="show me the logs", session_id="s1"), "u1", EDIT_PERM)
+    assert out is None  # fall through to normal routing
 
-    assert not await _has_pending(engine, "s1"), "no pending snapshot after unrelated discard"
-    assert "s1" not in engine._threads
+    assert await _has_pending(engine, "s1"), "pending snapshot must survive an unrelated turn (C3)"
+    assert "s1" in engine._threads
 
 
 async def test_thread_deleted_after_ttl_expiry():

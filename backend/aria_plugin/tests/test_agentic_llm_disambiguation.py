@@ -194,8 +194,8 @@ async def test_builtin_llm_unrelated_falls_through():
 
     assert result is None
     ctx.action_service.execute_retry.assert_not_awaited()
-    # Proposal is cleared
-    assert ctx.session_store.get_pending_action("s1") is None
+    # C3: proposal is preserved (not cleared) so a follow-up "yes" can still approve it
+    assert ctx.session_store.get_pending_action("s1") is not None
 
 
 async def test_builtin_llm_not_called_when_flag_off():

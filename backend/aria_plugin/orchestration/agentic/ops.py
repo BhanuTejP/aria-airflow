@@ -84,6 +84,12 @@ class AgenticOps:
             prompt = f"{spec.caution}\n\n{prompt}"
         return prompt
 
+    def pending_reminder(self, action_type: str, targets: list[dict]) -> str:
+        """One-line note re-surfaced after an unrelated/clarifying turn with a live proposal."""
+        spec = agentic_actions.get(action_type)
+        label = spec.short_label if spec else action_type.replace("_", " ")
+        return f"*(The {label} I proposed is still pending — yes / no?)*"
+
     def make_pending(self, session_id: str, action_type: str, targets: list[dict], total_runs: int = 0) -> PendingAction:
         spec = agentic_actions.get(action_type)
         required = self.ctx.rbac.get_required_permission(action_type) or "can_edit_dag_run"

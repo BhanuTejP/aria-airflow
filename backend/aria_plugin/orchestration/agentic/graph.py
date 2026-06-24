@@ -121,6 +121,9 @@ class LangGraphAgenticEngine(AgenticEngine):
     async def _start(self, session_id: str, action_type: str, targets: list[dict], prompt: str) -> None:
         """Run propose → interrupt; the suspended checkpoint holds the proposal."""
         await self._sweep()
+        # Replace any existing parked proposal so proposals are never stacked (C3).
+        if await self._pending_snapshot(session_id):
+            await self._discard(session_id)
         async with self._get_lock(session_id):
             created = time.time()
             self._threads[session_id] = created
@@ -199,10 +202,17 @@ class LangGraphAgenticEngine(AgenticEngine):
                 await self._delete_thread(request.session_id)
                 return parse_assistant_response(result["response"]), result.get("executed_action_type")
 
-            # Unrelated → drop the proposal and fall through to normal routing.
-            # _discard handles deletion.
-            await self._discard(request.session_id)
+            # Unrelated → preserve the proposal for the next turn (C3); fall through.
             return None
+
+    async def get_pending_reminder(self, session_id: str) -> str | None:
+        snap = await self._pending_snapshot(session_id)
+        if snap is None:
+            return None
+        return self.ops.pending_reminder(
+            (snap.values or {}).get("action_type", ""),
+            (snap.values or {}).get("targets", []),
+        )
 
     async def maybe_propose(
         self, request: ChatRequest, response: BaseAssistantResponse, user_permissions: list[str]

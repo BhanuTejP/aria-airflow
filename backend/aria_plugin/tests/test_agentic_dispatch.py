@@ -243,7 +243,7 @@ async def test_intercept_reject_clears_without_executing():
     assert ctx.session_store.get_pending_action("s1") is None
 
 
-async def test_intercept_unrelated_drops_and_falls_through():
+async def test_intercept_unrelated_preserves_proposal():
     ctx = _make_ctx()
     disp = _dispatcher(ctx)
     pending = PendingAction(action_type="retry_failed", targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}])
@@ -253,7 +253,49 @@ async def test_intercept_unrelated_drops_and_falls_through():
     result = await disp._intercept_pending_action(req, "u1", EDIT_PERM)
 
     assert result is None  # fall through to normal routing
-    assert ctx.session_store.get_pending_action("s1") is None  # proposal dropped
+    assert ctx.session_store.get_pending_action("s1") is not None  # proposal preserved (C3)
+
+
+async def test_clarifying_turn_then_yes_executes():
+    """C3: a clarifying question must not void the pending proposal."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(action_type="retry_failed", targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}])
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    # unrelated turn — proposal must survive
+    clarify = ChatRequest(message="show me the logs", session_id="s1")
+    assert await disp._intercept_pending_action(clarify, "u1", EDIT_PERM) is None
+    assert ctx.session_store.get_pending_action("s1") is not None
+
+    # approval turn — must execute
+    approve = ChatRequest(message="yes", session_id="s1")
+    result = await disp._intercept_pending_action(approve, "u1", EDIT_PERM)
+    assert result is not None
+    _, executed_type = result
+    assert executed_type == "retry_failed"
+    ctx.action_service.execute_retry.assert_awaited_once()
+    await _drain(ctx)
+
+
+async def test_pending_reminder_returned_when_proposal_live():
+    """get_pending_reminder returns a non-empty string while a proposal is parked."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(action_type="retry_failed", targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}])
+    ctx.session_store.set_pending_action("s1", pending.model_dump(), ttl_seconds=300)
+
+    reminder = await disp._agentic.get_pending_reminder("s1")
+    assert reminder is not None
+    assert "retry" in reminder
+    assert "pending" in reminder
+
+
+async def test_pending_reminder_none_when_no_proposal():
+    """get_pending_reminder returns None when no proposal is parked."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    assert await disp._agentic.get_pending_reminder("s1") is None
 
 
 async def test_intercept_expired_falls_through():

@@ -165,6 +165,13 @@ class WorkflowDispatcher:
                 request, response, user_permissions or []
             )
 
+        # C3: re-surface the still-pending proposal as a one-line reminder when this
+        # clarifying turn didn't produce a new proposal (preserves the parked action).
+        if not action_proposed and allow_actions and self._ctx.settings.agentic_actions_enabled:
+            reminder = await self._agentic.get_pending_reminder(request.session_id)
+            if reminder:
+                response.answer = f"{response.answer}\n\n{reminder}"
+
         return await self._finalize(
             request, response, user_id, start,
             intent=routing.intent,

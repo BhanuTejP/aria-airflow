@@ -126,6 +126,76 @@ async def test_unrelated_message_falls_through(engine_name):
     out = await engine.intercept(ChatRequest(message="show me the logs", session_id="s1"), "u1", EDIT_PERM)
     assert out is None  # fall through to normal routing
     ctx.action_service.execute_clear_downstream.assert_not_awaited()
+    # C3: proposal must be preserved after an unrelated turn
+    reminder = await engine.get_pending_reminder("s1")
+    assert reminder is not None
+    assert "pending" in reminder
+
+
+@pytest.mark.parametrize("engine_name", _ENGINES)
+async def test_clarifying_turn_then_yes_executes(engine_name):
+    """C3: a clarifying question must not void the pending proposal."""
+    ctx = _ctx()
+    engine = _engine(engine_name, ctx)
+    await _propose_clear(engine)
+
+    # unrelated clarifying turn
+    out = await engine.intercept(ChatRequest(message="what does clear downstream do?", session_id="s1"), "u1", EDIT_PERM)
+    assert out is None  # proposal preserved
+
+    # approval — must still execute
+    out2 = await engine.intercept(ChatRequest(message="yes", session_id="s1"), "u1", EDIT_PERM)
+    assert out2 is not None
+    _, executed_type = out2
+    assert executed_type == "clear_downstream"
+    ctx.action_service.execute_clear_downstream.assert_awaited_once()
+    await _drain(ctx)
+
+
+@pytest.mark.parametrize("engine_name", _ENGINES)
+async def test_new_proposal_replaces_old(engine_name):
+    """C3: an explicit new action request replaces the parked proposal, not stacks."""
+    ctx = _ctx()
+    engine = _engine(engine_name, ctx)
+    # Park initial clear_downstream proposal
+    await _propose_clear(engine)
+    assert await engine.get_pending_reminder("s1") is not None
+
+    # Park a second proposal (retry_failed via maybe_propose)
+    response = FactAnswerResponse(
+        summary="", answer="Two tasks failed.",
+        query_rows=[{"dag_id": "etl", "run_id": "r1"}],
+    )
+    proposed = await engine.maybe_propose(
+        ChatRequest(message="retry them", session_id="s1"), response, EDIT_PERM,
+    )
+    assert proposed is True
+
+    # Approving should run the new (retry) action, not the old (clear_downstream)
+    out = await engine.intercept(ChatRequest(message="yes", session_id="s1"), "u1", EDIT_PERM)
+    assert out is not None
+    _, executed_type = out
+    assert executed_type == "retry_failed"
+    ctx.action_service.execute_retry.assert_awaited_once()
+    ctx.action_service.execute_clear_downstream.assert_not_awaited()
+    await _drain(ctx)
+
+
+@pytest.mark.parametrize("engine_name", _ENGINES)
+async def test_ttl_expires_during_clarifying_detour(engine_name):
+    """C3: a clarifying-turn detour must not extend the TTL; the proposal expires naturally."""
+    ctx = _ctx(ttl=-1)  # already expired
+    engine = _engine(engine_name, ctx)
+    await _propose_clear(engine)
+
+    # unrelated turn — proposal was already TTL-expired
+    out = await engine.intercept(ChatRequest(message="show me the logs", session_id="s1"), "u1", EDIT_PERM)
+    assert out is None
+
+    # subsequent yes — no parked proposal (TTL lapsed), must not fire
+    out2 = await engine.intercept(ChatRequest(message="yes", session_id="s1"), "u1", EDIT_PERM)
+    assert out2 is None
+    ctx.action_service.execute_clear_downstream.assert_not_awaited()
 
 
 @pytest.mark.parametrize("engine_name", _ENGINES)

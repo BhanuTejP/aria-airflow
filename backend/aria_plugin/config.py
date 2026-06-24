@@ -47,12 +47,20 @@ class AssistantSettings(BaseSettings):
     action_token_ttl_seconds: int = Field(default=300, validation_alias="ASSISTANT_ACTION_TOKEN_TTL_SECONDS")
 
     # Agentic actions (human-in-the-loop approval workflow). Off by default for safe rollout.
+    # IMPORTANT — single-worker only: the ActionProgressHub is in-process (asyncio.Queue).
+    # Under >1 uvicorn/gunicorn workers, SSE subscribe or the next turn can land on a
+    # different worker, losing the channel. Run with a single worker (WEB_CONCURRENCY=1)
+    # until this is backed by Redis pub/sub.
     agentic_actions_enabled: bool = Field(default=False, validation_alias="ASSISTANT_AGENTIC_ACTIONS_ENABLED")
     # Background poller (Phase 3): how often and how long to track an executed action's outcome.
     agentic_poll_interval_seconds: float = Field(default=5.0, validation_alias="ASSISTANT_AGENTIC_POLL_INTERVAL_SECONDS")
     agentic_poll_max_attempts: int = Field(default=12, validation_alias="ASSISTANT_AGENTIC_POLL_MAX_ATTEMPTS")
     # Agentic engine (Phase 5): "builtin" (hand-rolled state machine) or "langgraph"
     # (requires the [agentic] extra). Falls back to builtin if langgraph isn't installed.
+    # IMPORTANT — single-worker only: the LangGraph MemorySaver is in-process. Under >1
+    # workers, a resume turn can land on a different worker and lose the checkpoint, causing
+    # a 404 or a silently voided proposal. Run with WEB_CONCURRENCY=1 until backed by a
+    # shared checkpointer (e.g. Redis). Follow-up: Redis-backed checkpointer + pub/sub hub.
     agentic_engine: str = Field(default="builtin", validation_alias="ASSISTANT_AGENTIC_ENGINE")
 
     # Conversation

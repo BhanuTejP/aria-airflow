@@ -179,6 +179,25 @@ ARIA works with any OpenAI-compatible API. Change two env vars to switch provide
 | `ASSISTANT_ENABLE_ACTIONS` | `true` | Enable trigger/retry/clear actions |
 | `ASSISTANT_ACTION_TOKEN_TTL_SECONDS` | `300` | Confirmation token expiry in seconds |
 
+**Agentic actions** (human-in-the-loop approval workflow)
+
+| Variable | Default | Description |
+|---|---|---|
+| `ASSISTANT_AGENTIC_ACTIONS_ENABLED` | `false` | Enable the approval-based action workflow |
+| `ASSISTANT_AGENTIC_ENGINE` | `builtin` | `builtin` (default) or `langgraph` (requires `[agentic]` extra) |
+| `ASSISTANT_AGENTIC_POLL_INTERVAL_SECONDS` | `5.0` | How often the background poller checks action outcome |
+| `ASSISTANT_AGENTIC_POLL_MAX_ATTEMPTS` | `12` | Maximum polling attempts before giving up |
+
+> **Single-worker requirement.** When `ASSISTANT_AGENTIC_ACTIONS_ENABLED=true` or
+> `ASSISTANT_AGENTIC_ENGINE=langgraph`, the server **must run with a single worker**
+> (`WEB_CONCURRENCY=1`). The progress hub (`ActionProgressHub`) and the LangGraph
+> `MemorySaver` are both in-process only. Under multiple uvicorn/gunicorn workers, an
+> SSE subscription or a proposal-resume turn can land on a different worker → the channel
+> or checkpoint is not found, causing a silent proposal loss or a 404.
+> A Redis-backed pub/sub hub and shared checkpointer are planned as a follow-up; the
+> interfaces are already abstracted to make the swap straightforward.
+> ARIA logs a `WARNING` at startup if both agentic features and multiple workers are detected.
+
 **Response content**
 
 | Variable | Default | Description |

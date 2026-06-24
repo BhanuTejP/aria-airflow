@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import logging.handlers
 import os
+import sys
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -64,10 +65,54 @@ def _configure_logging(settings: AssistantSettings) -> None:
     log.propagate = False  # don't double-log via the root logger
 
 
+def _warn_if_multi_worker(settings: AssistantSettings) -> None:
+    """Log a WARNING when agentic features are on but the process looks like a multi-worker deployment.
+
+    Both the ActionProgressHub and the LangGraph MemorySaver are in-process only.
+    Under >1 workers, SSE subscriptions and checkpoint resumes can land on a different
+    worker, causing lost proposals or 404s with no logged cause.
+    """
+    if not (settings.agentic_actions_enabled or settings.agentic_engine == "langgraph"):
+        return
+
+    # WEB_CONCURRENCY is the standard env var honoured by gunicorn and uvicorn.
+    web_concurrency = os.environ.get("WEB_CONCURRENCY", "")
+    try:
+        workers_from_env = int(web_concurrency)
+    except ValueError:
+        workers_from_env = 1
+
+    # Also detect `--workers N` on the command line (uvicorn/gunicorn CLI).
+    workers_from_argv = 1
+    argv = sys.argv
+    for flag in ("--workers", "-w"):
+        if flag in argv:
+            idx = argv.index(flag)
+            if idx + 1 < len(argv):
+                try:
+                    workers_from_argv = int(argv[idx + 1])
+                except ValueError:
+                    pass
+
+    if max(workers_from_env, workers_from_argv) > 1:
+        log = logging.getLogger("assistant")
+        log.warning(
+            "[aria] MULTI-WORKER WARNING: agentic_actions_enabled=%s agentic_engine=%s — "
+            "the ActionProgressHub and LangGraph MemorySaver are in-process only. "
+            "Under >1 workers, SSE subscriptions and checkpoint resumes can land on a "
+            "different worker, causing silent proposal loss or 404s. "
+            "Run with a single worker (WEB_CONCURRENCY=1) until backed by Redis pub/sub + "
+            "a shared checkpointer. See config.py for details.",
+            settings.agentic_actions_enabled,
+            settings.agentic_engine,
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
     _configure_logging(settings)
+    _warn_if_multi_worker(settings)
     ctx = await build_app_context(settings)
     app.state.ctx = ctx
     yield

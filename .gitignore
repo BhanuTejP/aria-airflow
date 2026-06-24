@@ -27,6 +27,7 @@ standalone_admin_password.txt
 # OS
 .DS_Store
 Thumbs.db
+*.stackdump
 
 # IDE
 .vscode/

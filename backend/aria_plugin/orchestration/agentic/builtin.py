@@ -12,7 +12,11 @@ from aria_plugin.models.actions import PendingAction
 from aria_plugin.models.requests import ChatRequest, PageContext
 from aria_plugin.models.responses import BaseAssistantResponse
 from aria_plugin.orchestration.agentic.base import AgenticEngine
-from aria_plugin.orchestration.confirmation_detector import classify_confirmation
+from aria_plugin.orchestration.confirmation_detector import (
+    classify_confirmation,
+    is_disambiguation_candidate,
+    llm_disambiguate,
+)
 
 log = logging.getLogger("assistant.agentic")
 
@@ -29,6 +33,15 @@ class BuiltinAgenticEngine(AgenticEngine):
         decision = classify_confirmation(request.message)
         log.info("[agentic/builtin] pending action present, confirmation=%s session=%s",
                  decision, request.session_id)
+
+        if (
+            decision == "unrelated"
+            and self.ops.ctx.settings.agentic_llm_disambiguation_enabled
+            and is_disambiguation_candidate(request.message)
+        ):
+            decision = await llm_disambiguate(request.message, self.ops.ctx.llm_service)
+            log.info("[agentic/builtin] llm_disambiguate result=%s session=%s",
+                     decision, request.session_id)
 
         if decision == "reject":
             store.clear_pending_action(request.session_id)

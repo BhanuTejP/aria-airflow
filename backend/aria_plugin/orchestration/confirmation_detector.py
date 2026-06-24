@@ -9,7 +9,7 @@ ambiguous messages, and only when a pending action exists).
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Any, Literal
 
 Decision = Literal["approve", "reject", "unrelated"]
 
@@ -79,4 +79,56 @@ def classify_confirmation(message: str) -> Decision:
     if token_set & _APPROVE_WORDS:
         return "approve"
 
+    return "unrelated"
+
+
+# --------------------------------------------------------------------------- #
+# LLM disambiguation fallback (O1 / Phase 3 Task 3.3)                         #
+# Only active when ASSISTANT_AGENTIC_LLM_DISAMBIGUATION_ENABLED=true.          #
+# --------------------------------------------------------------------------- #
+
+_MAX_WORDS_FOR_DISAMBIGUATION = 5
+
+_LLM_SYSTEM = (
+    "You are deciding whether a short user message accepts or rejects a pending action. "
+    "Reply with exactly one word: approve, reject, or unrelated.\n\n"
+    "approve  — accepts or agrees to the pending action "
+    "(e.g. 'alright', 'fine', 'sure thing', \"let's do it\", 'sounds fair')\n"
+    "reject   — declines or refuses "
+    "(e.g. 'nah', 'forget it', 'not interested', 'nope')\n"
+    "unrelated — a question, a new request, or clearly unrelated to approving/rejecting"
+)
+
+
+def is_disambiguation_candidate(message: str) -> bool:
+    """True for short messages without a question mark that *might* be a confirmation.
+
+    The LLM fallback is only worth calling on genuinely ambiguous short replies —
+    anything with a '?' is a question; anything beyond five words is almost certainly
+    a real query rather than a terse approval.
+    """
+    text = (message or "").strip().lower()
+    if not text or "?" in text:
+        return False
+    return len(_WORD_RE.findall(text)) <= _MAX_WORDS_FOR_DISAMBIGUATION
+
+
+async def llm_disambiguate(message: str, llm_service: Any) -> Decision:
+    """Single cheap LLM call to classify a short ambiguous message.
+
+    Falls back to 'unrelated' on any error so the caller's conservative path
+    (drop proposal, continue normal routing) is always the safe default.
+    """
+    try:
+        raw = await llm_service.call_raw(_LLM_SYSTEM, message, max_tokens=5)
+        word = raw.strip().lower().split()[0] if raw.strip() else "unrelated"
+        if word in ("approve", "reject", "unrelated"):
+            return word  # type: ignore[return-value]
+        # Tolerate truncated responses: "approved" → approve, "rejected" → reject.
+        if word.startswith("appro"):
+            return "approve"
+        if word.startswith("rej"):
+            return "reject"
+    except Exception:
+        pass
     return "unrelated"

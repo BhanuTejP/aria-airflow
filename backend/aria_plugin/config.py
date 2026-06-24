@@ -62,6 +62,11 @@ class AssistantSettings(BaseSettings):
     # a 404 or a silently voided proposal. Run with WEB_CONCURRENCY=1 until backed by a
     # shared checkpointer (e.g. Redis). Follow-up: Redis-backed checkpointer + pub/sub hub.
     agentic_engine: str = Field(default="builtin", validation_alias="ASSISTANT_AGENTIC_ENGINE")
+    # LLM disambiguation fallback (Phase 3 / O1): when a pending proposal is parked and
+    # classify_confirmation returns "unrelated" for a short, plausibly-ambiguous message,
+    # fall back to a single cheap LLM call to classify approve/reject/unrelated.
+    # Default off — keeps the common path deterministic and latency-free.
+    agentic_llm_disambiguation_enabled: bool = Field(default=False, validation_alias="ASSISTANT_AGENTIC_LLM_DISAMBIGUATION_ENABLED")
 
     # Conversation
     session_max_exchanges: int = Field(default=20, validation_alias="ASSISTANT_SESSION_MAX_EXCHANGES")

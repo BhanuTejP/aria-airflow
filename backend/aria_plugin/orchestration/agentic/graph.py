@@ -33,7 +33,11 @@ from aria_plugin.models.responses import BaseAssistantResponse, parse_assistant_
 from aria_plugin.orchestration.agentic.base import AgenticEngine
 from aria_plugin.orchestration.agentic.ops import AgenticOps
 from aria_plugin.orchestration.agentic.state import AgentState
-from aria_plugin.orchestration.confirmation_detector import classify_confirmation
+from aria_plugin.orchestration.confirmation_detector import (
+    classify_confirmation,
+    is_disambiguation_candidate,
+    llm_disambiguate,
+)
 
 log = logging.getLogger("assistant.agentic")
 
@@ -166,6 +170,16 @@ class LangGraphAgenticEngine(AgenticEngine):
             decision = classify_confirmation(request.message)
             log.info("[agentic/langgraph] pending action present, confirmation=%s session=%s",
                      decision, request.session_id)
+
+            if (
+                decision == "unrelated"
+                and self.ops.ctx.settings.agentic_llm_disambiguation_enabled
+                and is_disambiguation_candidate(request.message)
+            ):
+                decision = await llm_disambiguate(request.message, self.ops.ctx.llm_service)
+                log.info("[agentic/langgraph] llm_disambiguate result=%s session=%s",
+                         decision, request.session_id)
+
             config = self._config(request.session_id)
 
             if decision == "reject":

@@ -42,6 +42,8 @@ class LangGraphAgenticEngine(AgenticEngine):
         super().__init__(ops)
         self._checkpointer = MemorySaver()
         self._graph = self._build_graph()
+        # session_id → created_at; used to sweep expired threads so MemorySaver doesn't grow unbounded.
+        self._threads: dict[str, float] = {}
 
     # ------------------------------- graph --------------------------------- #
 
@@ -86,15 +88,34 @@ class LangGraphAgenticEngine(AgenticEngine):
     def _config(self, session_id: str) -> dict:
         return {"configurable": {"thread_id": session_id}}
 
+    async def _delete_thread(self, session_id: str) -> None:
+        """Remove a resolved/expired proposal from the checkpointer and the thread registry."""
+        self._threads.pop(session_id, None)
+        try:
+            await self._checkpointer.adelete_thread(session_id)
+        except Exception as exc:  # pragma: no cover - defensive
+            log.warning("[agentic/langgraph] delete_thread failed session=%s: %s", session_id, exc)
+
+    async def _sweep(self) -> None:
+        """Delete threads whose proposals have exceeded the TTL — opportunistic GC."""
+        ttl = self.ops.ctx.settings.action_token_ttl_seconds
+        now = time.time()
+        expired = [sid for sid, t in list(self._threads.items()) if now - t > ttl]
+        for sid in expired:
+            await self._delete_thread(sid)
+
     async def _start(self, session_id: str, action_type: str, targets: list[dict], prompt: str) -> None:
         """Run propose → interrupt; the suspended checkpoint holds the proposal."""
+        await self._sweep()
+        created = time.time()
+        self._threads[session_id] = created
         await self._graph.ainvoke(
             {
                 "session_id": session_id,
                 "action_type": action_type,
                 "targets": targets,
                 "prompt": prompt,
-                "created_at": time.time(),
+                "created_at": created,
             },
             self._config(session_id),
         )
@@ -107,17 +128,19 @@ class LangGraphAgenticEngine(AgenticEngine):
         return snap if getattr(snap, "next", None) else None
 
     async def _discard(self, session_id: str) -> None:
-        """Consume a paused proposal without acting on it (single-consume)."""
+        """Consume a paused proposal without acting on it (single-consume), then clean up."""
         try:
             await self._graph.ainvoke(Command(resume={"decision": "reject"}), self._config(session_id))
         except Exception as exc:  # pragma: no cover - defensive
             log.warning("[agentic/langgraph] discard failed session=%s: %s", session_id, exc)
+        await self._delete_thread(session_id)
 
     # ------------------------------ interface ------------------------------ #
 
     async def intercept(
         self, request: ChatRequest, user_id: str, user_permissions: list[str]
     ) -> tuple[BaseAssistantResponse, str | None] | None:
+        await self._sweep()
         snap = await self._pending_snapshot(request.session_id)
         if snap is None:
             return None
@@ -135,6 +158,7 @@ class LangGraphAgenticEngine(AgenticEngine):
 
         if decision == "reject":
             result = await self._graph.ainvoke(Command(resume={"decision": "reject"}), config)
+            await self._delete_thread(request.session_id)
             return parse_assistant_response(result["response"]), None
 
         if decision == "approve":
@@ -146,9 +170,11 @@ class LangGraphAgenticEngine(AgenticEngine):
                 }),
                 config,
             )
+            await self._delete_thread(request.session_id)
             return parse_assistant_response(result["response"]), result.get("executed_action_type")
 
         # Unrelated → drop the proposal and fall through to normal routing.
+        # _discard handles deletion.
         await self._discard(request.session_id)
         return None
 

@@ -1,0 +1,144 @@
+[
+  {
+    "id": "failed_runs_last_24h",
+    "message": "Show DAG runs that failed in the last 24 hours",
+    "context": {},
+    "expected_intent": "nl_query",
+    "note": "Hour-window listing — must NOT route to cross_run_analytics (regression: 2026-06-23)"
+  },
+  {
+    "id": "failed_dags_reason_from_jan",
+    "message": "get all the failed dags info and the reason for the failure from jan 2026",
+    "context": {},
+    "expected_intent": "nl_query",
+    "note": "run_investigation keyword matches but no dag_id in context -> falls back to nl_query (then escalates post-hoc)"
+  },
+  {
+    "id": "count_failed_today",
+    "message": "how many dags failed today?",
+    "context": {},
+    "expected_intent": "nl_query"
+  },
+  {
+    "id": "list_active_dags",
+    "message": "list active dags",
+    "context": {},
+    "expected_intent": "nl_query"
+  },
+  {
+    "id": "who_owns_dag",
+    "message": "who owns the etl_daily dag?",
+    "context": {},
+    "expected_intent": "nl_query"
+  },
+  {
+    "id": "next_run",
+    "message": "when is the next run scheduled?",
+    "context": {},
+    "expected_intent": "nl_query"
+  },
+  {
+    "id": "frequent_failures_trend",
+    "message": "which dags fail most frequently over time?",
+    "context": {},
+    "expected_intent": "cross_run_analytics"
+  },
+  {
+    "id": "success_rate_month",
+    "message": "what is the success rate for dags this month?",
+    "context": {},
+    "expected_intent": "cross_run_analytics"
+  },
+  {
+    "id": "why_failing_with_dag",
+    "message": "why is customer_sync failing?",
+    "context": {"dag_id": "customer_sync"},
+    "expected_intent": "run_investigation"
+  },
+  {
+    "id": "what_went_wrong_with_dag",
+    "message": "what went wrong with this run?",
+    "context": {"dag_id": "etl_daily"},
+    "expected_intent": "run_investigation"
+  },
+  {
+    "id": "retry_failed_with_dag",
+    "message": "retry the failed tasks",
+    "context": {"dag_id": "etl_daily"},
+    "expected_intent": "safe_action"
+  },
+  {
+    "id": "mark_success_with_dag",
+    "message": "mark as success for this task",
+    "context": {"dag_id": "etl_daily"},
+    "expected_intent": "safe_action"
+  },
+  {
+    "id": "summarize_logs_with_dag",
+    "message": "summarize the logs for this task",
+    "context": {"dag_id": "etl_daily"},
+    "expected_intent": "log_analysis"
+  },
+  {
+    "id": "retry_policy",
+    "message": "what is our retry policy?",
+    "context": {},
+    "expected_intent": "knowledge_qa"
+  },
+  {
+    "id": "what_is_a_dag",
+    "message": "what is a dag exactly?",
+    "context": {},
+    "expected_intent": "knowledge_qa"
+  },
+  {
+    "id": "how_to_fix",
+    "message": "how to fix the failing pipeline?",
+    "context": {},
+    "expected_intent": "recommendation"
+  },
+  {
+    "id": "what_should_i_do",
+    "message": "what should I do next?",
+    "context": {},
+    "expected_intent": "recommendation"
+  },
+  {
+    "id": "greeting_hi",
+    "message": "hi",
+    "context": {},
+    "expected_intent": "general_chat"
+  },
+  {
+    "id": "greeting_thanks",
+    "message": "thanks!",
+    "context": {},
+    "expected_intent": "general_chat"
+  },
+  {
+    "id": "show_failed_dags_today",
+    "message": "show failed dags from today",
+    "context": {},
+    "expected_intent": "nl_query",
+    "note": "listing failures, not investigating them"
+  },
+  {
+    "id": "followup_did_it_work",
+    "message": "did it work?",
+    "context": {},
+    "expected_intent": "action_followup",
+    "note": "post-action outcome check — must beat nl_query default"
+  },
+  {
+    "id": "followup_did_the_retry_work",
+    "message": "did the retry work",
+    "context": {},
+    "expected_intent": "action_followup"
+  },
+  {
+    "id": "followup_is_it_fixed",
+    "message": "is it fixed now?",
+    "context": {},
+    "expected_intent": "action_followup"
+  }
+]

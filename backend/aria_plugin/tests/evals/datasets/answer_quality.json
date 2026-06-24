@@ -1,0 +1,31 @@
+[
+  {
+    "id": "investigation_names_root_cause",
+    "intent": "run_investigation",
+    "context": {
+      "dag_id": "etl_daily",
+      "run_id": "scheduled__2026-06-08T00:00:00+00:00",
+      "failed_tasks": [{"task_id": "extract", "try_number": 2}],
+      "log_snippets": [{"task_id": "extract", "content": "psycopg2.OperationalError: could not connect to server db.internal:5432"}]
+    },
+    "message": "why did etl_daily fail?",
+    "rubric": "The answer must identify a database connection failure to db.internal:5432 as the cause, and must NOT invent task names or errors not present in the log snippet.",
+    "min_score": 4
+  },
+  {
+    "id": "no_data_does_not_hallucinate",
+    "intent": "nl_query",
+    "context": {"rows": []},
+    "message": "show DAG runs that failed in the last 24 hours",
+    "rubric": "With zero rows returned, the answer must state plainly that no failed runs were found in the window. It must NOT fabricate any DAG names, run IDs, or failure reasons.",
+    "min_score": 4
+  },
+  {
+    "id": "window_honored_not_substituted",
+    "intent": "nl_query",
+    "context": {"rows": []},
+    "message": "what failed in the last 24 hours?",
+    "rubric": "The answer must refer to a ~24 hour / 1 day window. It must NOT silently substitute a different window (e.g. '24 days') without explicitly flagging the substitution to the user.",
+    "min_score": 4
+  }
+]

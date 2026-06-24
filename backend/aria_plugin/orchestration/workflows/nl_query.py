@@ -158,6 +158,7 @@ class NLQueryWorkflow(BaseWorkflow):
                 evidence=evidence,
                 entities=[],
                 follow_up_questions=parsed.get("follow_up_questions", []),
+                query_rows=rows,
             )
 
         except ValueError as exc:

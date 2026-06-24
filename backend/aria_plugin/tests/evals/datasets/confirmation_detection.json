@@ -1,0 +1,22 @@
+[
+  {"id": "approve_yes", "message": "yes", "expected": "approve"},
+  {"id": "approve_yep", "message": "yep do it", "expected": "approve"},
+  {"id": "approve_go_ahead", "message": "go ahead", "expected": "approve"},
+  {"id": "approve_proceed", "message": "please proceed", "expected": "approve"},
+  {"id": "approve_confirm", "message": "confirm", "expected": "approve"},
+  {"id": "approve_retry_them", "message": "retry them", "expected": "approve"},
+  {"id": "approve_sounds_good", "message": "sounds good, go for it", "expected": "approve"},
+  {"id": "approve_sure", "message": "sure", "expected": "approve"},
+  {"id": "reject_no", "message": "no", "expected": "reject"},
+  {"id": "reject_cancel", "message": "cancel", "expected": "reject"},
+  {"id": "reject_stop", "message": "stop", "expected": "reject"},
+  {"id": "reject_dont", "message": "don't do that", "expected": "reject"},
+  {"id": "reject_nevermind", "message": "never mind", "expected": "reject"},
+  {"id": "reject_not_now", "message": "not now", "expected": "reject"},
+  {"id": "reject_mixed", "message": "no, don't retry", "expected": "reject"},
+  {"id": "unrelated_failed_dags", "message": "what are the failed dags today?", "expected": "unrelated"},
+  {"id": "unrelated_logs", "message": "show me the logs", "expected": "unrelated"},
+  {"id": "unrelated_why", "message": "why did it fail", "expected": "unrelated"},
+  {"id": "unrelated_now", "message": "now show me analytics", "expected": "unrelated"},
+  {"id": "unrelated_nothing", "message": "nothing changed since yesterday", "expected": "unrelated"}
+]

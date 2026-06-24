@@ -28,7 +28,7 @@ _MONTH_NAMES = {
     "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
 }
 
-_UNIT_DAYS = {"hour": 1, "day": 1, "week": 7, "month": 30, "quarter": 90, "year": 365}
+_UNIT_DAYS = {"hour": 1 / 24, "day": 1, "week": 7, "month": 30, "quarter": 90, "year": 365}
 
 
 def _parse_window_days(message: str, history: list[dict] | None = None) -> int:
@@ -63,15 +63,21 @@ def _parse_window_days(message: str, history: list[dict] | None = None) -> int:
     if re.search(r'\bytd\b|year.to.date|this year so far', msg):
         return max(1, (today - datetime.date(today.year, 1, 1)).days)
 
-    # "last/past/previous N days/weeks/months/years/hours" — digit or written number
+    # "last/past/previous [N] days/weeks/months/years/hours" — digit or written
+    # number. The count is optional: a bare "last hour" / "past week" means n=1.
     num_pat = r'(\d+(?:\.\d+)?|' + '|'.join(_WORD_TO_NUM) + r')'
     m = re.search(
-        rf'\b(?:last|past|previous|over the last|over the past)\s+{num_pat}\s+(hour|day|week|month|quarter|year)s?',
+        rf'\b(?:last|past|previous|over the last|over the past)\s+(?:{num_pat}\s+)?(hour|day|week|month|quarter|year)s?',
         msg,
     )
     if m:
         raw, unit = m.group(1), m.group(2)
-        n = float(raw) if raw.replace('.', '', 1).isdigit() else _WORD_TO_NUM[raw]
+        if not raw:
+            n = 1.0
+        elif raw.replace('.', '', 1).isdigit():
+            n = float(raw)
+        else:
+            n = _WORD_TO_NUM[raw]
         days = n * _UNIT_DAYS[unit]
         return max(1, math.ceil(days))
 

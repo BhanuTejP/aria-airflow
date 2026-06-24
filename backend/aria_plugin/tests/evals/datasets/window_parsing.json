@@ -1,0 +1,70 @@
+[
+  {
+    "id": "last_24_hours",
+    "message": "show DAG runs that failed in the last 24 hours",
+    "expected_days": 1,
+    "note": "Regression: previously parsed as 24 DAYS (hour unit weight bug, fixed 2026-06-23)"
+  },
+  {
+    "id": "past_48_hours",
+    "message": "failures over the past 48 hours",
+    "expected_days": 2
+  },
+  {
+    "id": "last_hour",
+    "message": "what failed in the last hour",
+    "expected_days": 1
+  },
+  {
+    "id": "last_6_hours",
+    "message": "errors in the last 6 hours",
+    "expected_days": 1,
+    "note": "ceil(6/24) = 1 day"
+  },
+  {
+    "id": "last_7_days",
+    "message": "failures in the last 7 days",
+    "expected_days": 7
+  },
+  {
+    "id": "past_2_weeks",
+    "message": "what broke in the past 2 weeks",
+    "expected_days": 14
+  },
+  {
+    "id": "last_week",
+    "message": "show me failures last week",
+    "expected_days": 7
+  },
+  {
+    "id": "last_30_days",
+    "message": "failure rate over the last 30 days",
+    "expected_days": 30
+  },
+  {
+    "id": "last_month",
+    "message": "which dags failed last month",
+    "expected_days": 30
+  },
+  {
+    "id": "past_3_months",
+    "message": "instability over the past 3 months",
+    "expected_days": 90
+  },
+  {
+    "id": "last_quarter",
+    "message": "failures last quarter",
+    "expected_days": 90
+  },
+  {
+    "id": "last_year",
+    "message": "trend over the last year",
+    "expected_days": 365
+  },
+  {
+    "id": "no_window_defaults_to_week",
+    "message": "which dags are unstable",
+    "expected_days": 7,
+    "note": "no explicit window -> default 7 days"
+  }
+]

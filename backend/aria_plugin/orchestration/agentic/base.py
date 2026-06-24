@@ -55,5 +55,5 @@ class AgenticEngine(ABC):
     ) -> BaseAssistantResponse:
         return await self.ops.run_action(pending, session_id, user_id, user_permissions)
 
-    async def followup(self, request: ChatRequest) -> BaseAssistantResponse:
-        return await self.ops.followup(request)
+    async def followup(self, request: ChatRequest, user_id: str = "") -> BaseAssistantResponse:
+        return await self.ops.followup(request, user_id)

@@ -316,6 +316,7 @@ class AgenticOps:
             "action_type": pending.action_type,
             "targets": triggered_targets,
             "executed_at": time.time(),
+            "user_id": user_id,
         })
 
         try:
@@ -401,10 +402,16 @@ class AgenticOps:
 
     # ------------------------------ followup ------------------------------- #
 
-    async def followup(self, request: ChatRequest) -> BaseAssistantResponse:
+    async def followup(self, request: ChatRequest, user_id: str = "") -> BaseAssistantResponse:
         ctx = self.ctx
         last = ctx.session_store.get(request.session_id, "last_executed_action")
         if not last:
+            return self.fact(
+                "I don't have a recent action to check on. Ask me to investigate a failed "
+                "run and I can retry it, then I'll be able to report how it went."
+            )
+        owner = last.get("user_id", "")
+        if owner and user_id and owner != user_id:
             return self.fact(
                 "I don't have a recent action to check on. Ask me to investigate a failed "
                 "run and I can retry it, then I'll be able to report how it went."

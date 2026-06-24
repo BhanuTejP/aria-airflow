@@ -99,7 +99,7 @@ class WorkflowDispatcher:
         # Only active with the feature flag; otherwise treat as a normal data query.
         if routing.intent == "action_followup":
             if self._ctx.settings.agentic_actions_enabled:
-                response = await self._handle_action_followup(request)
+                response = await self._handle_action_followup(request, user_id)
                 return await self._finalize(
                     request, response, user_id, start,
                     intent="action_followup",
@@ -358,5 +358,5 @@ class WorkflowDispatcher:
             request, page_context, history, user_permissions, effective_model
         )
 
-    async def _handle_action_followup(self, request: ChatRequest) -> BaseAssistantResponse:
-        return await self._agentic.followup(request)
+    async def _handle_action_followup(self, request: ChatRequest, user_id: str = "") -> BaseAssistantResponse:
+        return await self._agentic.followup(request, user_id)

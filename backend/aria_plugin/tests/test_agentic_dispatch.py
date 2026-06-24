@@ -936,3 +936,82 @@ async def test_execute_deleted_run_is_noop_not_failure():
     assert "already resolved" in resp.answer.lower()
     audit = ctx.session_store.get("s1", "last_action_audit")
     assert audit["outcome"] == "noop"
+
+
+# ----------------------- L4: owner-scoped action follow-up ---------------- #
+
+async def test_followup_different_user_cannot_read_outcome():
+    """L4: User B on the same session cannot read user A's action outcome."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    ctx.session_store.set("s1", "last_executed_action", {
+        "action_type": "retry_failed",
+        "targets": [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        "executed_at": 0.0,
+        "user_id": "user-a",
+    })
+
+    req = ChatRequest(message="did it work?", session_id="s1")
+    resp = await disp._handle_action_followup(req, user_id="user-b")
+
+    assert "don't have a recent action" in resp.answer
+    ctx.task_service.get_task_instances.assert_not_awaited()
+
+
+async def test_followup_owner_can_read_own_outcome():
+    """L4: The approving user can still read their own outcome."""
+    ctx = _make_ctx()
+    ctx.task_service.get_task_instances = AsyncMock(return_value=[
+        SimpleNamespace(task_id="a", state=TaskInstanceState.SUCCESS),
+    ])
+    disp = _dispatcher(ctx)
+    ctx.session_store.set("s1", "last_executed_action", {
+        "action_type": "retry_failed",
+        "targets": [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        "executed_at": 0.0,
+        "user_id": "user-a",
+    })
+
+    req = ChatRequest(message="did it work?", session_id="s1")
+    resp = await disp._handle_action_followup(req, user_id="user-a")
+
+    assert "Outcome" in resp.answer
+    ctx.task_service.get_task_instances.assert_awaited()
+
+
+async def test_execute_stamps_user_id_in_last_executed_action():
+    """L4: run_action stores the approving user's id so followup can verify ownership."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        requires_permission="can_edit_dag_run",
+    )
+
+    await disp._execute_pending(pending, "s1", "approver-x", EDIT_PERM)
+
+    stored = ctx.session_store.get("s1", "last_executed_action")
+    assert stored["user_id"] == "approver-x"
+    await _drain(ctx)
+
+
+async def test_dispatch_followup_passes_user_id():
+    """L4: dispatch threads user_id into _handle_action_followup so the owner check runs."""
+    ctx = _make_ctx()
+    disp = _dispatcher(ctx)
+    # Action approved by user-a
+    ctx.session_store.set("s1", "last_executed_action", {
+        "action_type": "retry_failed",
+        "targets": [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        "executed_at": 0.0,
+        "user_id": "user-a",
+    })
+    routing = SimpleNamespace(intent="action_followup", routing_source="keyword_rule", confidence=1.0)
+    disp._intent_router.classify = AsyncMock(return_value=routing)
+    disp._run_workflow = AsyncMock(side_effect=AssertionError("followup must not hit a workflow"))
+
+    req = ChatRequest(message="did it work?", session_id="s1")
+    resp = await disp.dispatch(req, user_id="user-b", user_permissions=EDIT_PERM)
+
+    assert "don't have a recent action" in resp.answer

@@ -189,6 +189,10 @@ class AgenticOps:
             f"(requires '{required}'). Ask an operator with that role."
         )
 
+    def actions_disabled_note(self) -> str:
+        """Note appended to auto-proposals when `enable_actions=False`."""
+        return "These failed runs can be acted on, but actions are disabled in this environment."
+
     # ----------------------------- execution ------------------------------- #
 
     async def run_action(
@@ -197,6 +201,13 @@ class AgenticOps:
         """Execute an approved action: RBAC re-check, allow-list guard, run via the
         registry executor, cache + immediately validate, and launch the poller."""
         ctx = self.ctx
+        if not ctx.settings.enable_actions:
+            ctx.session_store.set(session_id, "last_action_audit", {
+                "outcome": "denied",
+                "pending_action_id": pending.id,
+                "action_type": pending.action_type,
+            })
+            return self.fact("Actions are disabled in this environment — no changes were made.")
         if not ctx.rbac.can_perform_action(pending.action_type, user_permissions):
             required = ctx.rbac.get_required_permission(pending.action_type) or "unknown"
             ctx.session_store.set(session_id, "last_action_audit", {

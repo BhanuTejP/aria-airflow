@@ -196,6 +196,11 @@ class LangGraphAgenticEngine(AgenticEngine):
         targets = await self.ops.build_retry_targets(response)
         if not targets:
             return False
+
+        if not self.ops.ctx.settings.enable_actions:
+            response.answer = f"{response.answer}\n\n{self.ops.actions_disabled_note()}"
+            return False
+
         action_type = "retry_failed"
         note = self.ops.propose_permission_note(action_type, user_permissions)
         if note is not None:
@@ -216,6 +221,8 @@ class LangGraphAgenticEngine(AgenticEngine):
         user_permissions: list[str],
         effective_model: str,
     ) -> tuple[BaseAssistantResponse, bool]:
+        if not self.ops.ctx.settings.enable_actions:
+            return self.ops.fact("Actions are disabled in this environment."), False
         res = await self.ops.resolve_safe_action(
             request, page_context, history, user_permissions, effective_model
         )

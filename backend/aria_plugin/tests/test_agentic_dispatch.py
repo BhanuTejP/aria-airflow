@@ -632,3 +632,97 @@ async def test_allow_actions_false_does_not_park_safe_action_proposal():
     # agentic proposal branch skipped → nothing parked
     assert ctx.session_store.get_pending_action("s1") is None
     disp._run_workflow.assert_awaited_once()
+
+
+# ----------------------- L2: enable_actions=False messaging ---------------- #
+
+def _make_ctx_actions_disabled(agentic: bool = True):
+    settings = AssistantSettings(
+        _env_file=None,
+        AIRFLOW_ADAPTER="mock",
+        LLM_DEFAULT_MODEL="test-model",
+        ASSISTANT_AGENTIC_ACTIONS_ENABLED=agentic,
+        ASSISTANT_ENABLE_ACTIONS=False,
+        ASSISTANT_AGENTIC_POLL_INTERVAL_SECONDS=0.0,
+        ASSISTANT_AGENTIC_POLL_MAX_ATTEMPTS=1,
+    )
+    action_service = MagicMock()
+    action_service.execute_retry = AsyncMock(return_value=True)
+    task_service = MagicMock()
+    task_service.get_failed_tasks = AsyncMock(return_value=[])
+    task_service.get_task_instances = AsyncMock(return_value=[])
+    dag_run_service = MagicMock()
+    dag_run_service.get_run = AsyncMock(return_value=SimpleNamespace(state="running"))
+    llm = MagicMock()
+    llm._effective_default_model = MagicMock(return_value="test-model")
+    return SimpleNamespace(
+        settings=settings,
+        session_store=InMemorySessionStore(max_exchanges=20, ttl_seconds=600),
+        rbac=RBACService(),
+        action_service=action_service,
+        task_service=task_service,
+        dag_run_service=dag_run_service,
+        audit_service=SimpleNamespace(log_request=AsyncMock()),
+        llm_service=llm,
+        action_progress_hub=ActionProgressHub(),
+        background_tasks=set(),
+    )
+
+
+async def test_no_proposal_when_actions_disabled():
+    """maybe_propose with enable_actions=False: no proposal parked, disabled note in answer."""
+    ctx = _make_ctx_actions_disabled()
+    disp = _dispatcher(ctx)
+    req = ChatRequest(message="why did they fail", session_id="s1")
+    targets = [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a", "b"]}]
+    resp = _investigation_response(targets)
+
+    proposed = await disp._maybe_propose_action(req, resp, EDIT_PERM)
+
+    assert proposed is False
+    assert ctx.session_store.get_pending_action("s1") is None
+    assert "disabled" in resp.answer.lower()
+    ctx.action_service.execute_retry.assert_not_awaited()
+
+
+async def test_propose_safe_action_disabled_when_actions_disabled():
+    """propose_safe_action with enable_actions=False: returns (fact, False), no proposal parked."""
+    from aria_plugin.models.requests import PageContext
+    ctx = _make_ctx_actions_disabled()
+    disp = _dispatcher(ctx)
+    req = ChatRequest(message="retry the failed tasks", session_id="s1")
+    pc = PageContext(dag_id="etl", dag_run_id="r1")
+
+    resp, proposed = await disp._propose_safe_action(req, pc, [], EDIT_PERM, "m")
+
+    assert proposed is False
+    assert ctx.session_store.get_pending_action("s1") is None
+    assert "disabled" in resp.answer.lower()
+    ctx.task_service.get_failed_tasks.assert_not_awaited()
+    ctx.action_service.execute_retry.assert_not_awaited()
+
+
+async def test_run_action_disabled_returns_single_clear_message():
+    """run_action with enable_actions=False: one clear message, executor not called."""
+    ctx = _make_ctx_actions_disabled()
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[
+            {"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]},
+            {"dag_id": "ml", "run_id": "r2", "task_ids": ["b"]},
+        ],
+        requires_permission="can_edit_dag_run",
+    )
+
+    resp = await disp._execute_pending(pending, "s1", "u1", EDIT_PERM)
+
+    assert isinstance(resp, FactAnswerResponse)
+    assert "disabled" in resp.answer.lower()
+    # single message — not one error per target
+    assert resp.answer.count("etl") == 0
+    assert resp.answer.count("ml") == 0
+    ctx.action_service.execute_retry.assert_not_awaited()
+    audit = ctx.session_store.get("s1", "last_action_audit")
+    assert audit["outcome"] == "denied"
+    assert audit["pending_action_id"] == pending.id

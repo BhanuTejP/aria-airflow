@@ -378,7 +378,6 @@ class AgenticOps:
         hub = getattr(self.ctx, "action_progress_hub", None)
         if hub is None:
             return None
-        hub.start(session_id, user_id)
         coro = action_poller.poll_action(
             task_service=self.ctx.task_service,
             dag_run_service=self.ctx.dag_run_service,
@@ -394,6 +393,9 @@ class AgenticOps:
         except RuntimeError:
             coro.close()
             return None
+        # Open the channel only after the task is scheduled — prevents a
+        # publisher-less channel when create_task raises above.
+        hub.start(session_id, user_id)
         tasks = getattr(self.ctx, "background_tasks", None)
         if tasks is not None:
             tasks.add(task)

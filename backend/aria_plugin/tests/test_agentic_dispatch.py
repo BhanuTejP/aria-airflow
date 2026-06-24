@@ -1015,3 +1015,38 @@ async def test_dispatch_followup_passes_user_id():
     resp = await disp.dispatch(req, user_id="user-b", user_permissions=EDIT_PERM)
 
     assert "don't have a recent action" in resp.answer
+
+
+# ----------------------- L5: no dangling channel on poller spawn failure --- #
+
+async def test_spawn_poller_failure_leaves_no_channel():
+    """L5: when create_task raises RuntimeError, no hub channel is left open."""
+    import asyncio
+    from unittest.mock import patch
+    from aria_plugin.orchestration.agentic.ops import AgenticOps
+
+    ctx = _make_ctx()
+    ops = AgenticOps(ctx)
+    targets = [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}]
+
+    with patch.object(asyncio, "create_task", side_effect=RuntimeError("no running loop")):
+        result = ops._spawn_poller("s99", "u1", targets)
+
+    assert result is None
+    assert ctx.action_progress_hub.subscribe("s99", "u1") is None
+
+
+async def test_spawn_poller_success_opens_channel():
+    """L5: when create_task succeeds, hub channel is open and subscribe returns a queue."""
+    from aria_plugin.orchestration.agentic.ops import AgenticOps
+
+    ctx = _make_ctx()
+    ops = AgenticOps(ctx)
+    targets = [{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}]
+
+    result = ops._spawn_poller("s100", "u1", targets)
+
+    assert result == "s100"
+    q = ctx.action_progress_hub.subscribe("s100", "u1")
+    assert q is not None
+    await _drain(ctx)

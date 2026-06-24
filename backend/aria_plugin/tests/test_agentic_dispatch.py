@@ -792,3 +792,72 @@ async def test_proposal_shows_cap_note_when_total_runs_exceeds_targets():
 
     assert proposed is True
     assert "(first 5 of 6)" in resp.answer
+
+
+# ----------------------- S1: target re-validation at execution ------------ #
+
+async def test_execute_all_resolved_returns_noop():
+    """All proposed tasks resolved out-of-band before approval: executor not called,
+    response says 'already resolved', audit outcome is 'noop'."""
+    ctx = _make_ctx()
+    ctx.task_service.get_task_instances = AsyncMock(return_value=[
+        SimpleNamespace(task_id="a", state=TaskInstanceState.SUCCESS),
+        SimpleNamespace(task_id="b", state=TaskInstanceState.RUNNING),
+    ])
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a", "b"]}],
+        requires_permission="can_edit_dag_run",
+    )
+
+    resp = await disp._execute_pending(pending, "s1", "u1", EDIT_PERM)
+
+    ctx.action_service.execute_retry.assert_not_awaited()
+    assert isinstance(resp, FactAnswerResponse)
+    assert "already resolved" in resp.answer.lower()
+    audit = ctx.session_store.get("s1", "last_action_audit")
+    assert audit["outcome"] == "noop"
+    assert audit["pending_action_id"] == pending.id
+
+
+async def test_execute_partial_resolution_retries_still_failed_subset():
+    """Task 'a' succeeds out-of-band; task 'b' still failed — only 'b' is retried."""
+    ctx = _make_ctx()
+    ctx.task_service.get_task_instances = AsyncMock(return_value=[
+        SimpleNamespace(task_id="a", state=TaskInstanceState.SUCCESS),
+        SimpleNamespace(task_id="b", state=TaskInstanceState.FAILED),
+    ])
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a", "b"]}],
+        requires_permission="can_edit_dag_run",
+    )
+
+    resp = await disp._execute_pending(pending, "s1", "u1", EDIT_PERM)
+
+    ctx.action_service.execute_retry.assert_awaited_once_with("etl", "r1", ["b"])
+    assert "✅" in resp.answer
+    await _drain(ctx)
+
+
+async def test_execute_deleted_run_is_noop_not_failure():
+    """When get_task_instances raises (run deleted), treat the target as noop — not a
+    hard executor failure — and return 'already resolved'."""
+    ctx = _make_ctx()
+    ctx.task_service.get_task_instances = AsyncMock(side_effect=Exception("run not found"))
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="retry_failed",
+        targets=[{"dag_id": "etl", "run_id": "r1", "task_ids": ["a"]}],
+        requires_permission="can_edit_dag_run",
+    )
+
+    resp = await disp._execute_pending(pending, "s1", "u1", EDIT_PERM)
+
+    ctx.action_service.execute_retry.assert_not_awaited()
+    assert isinstance(resp, FactAnswerResponse)
+    assert "already resolved" in resp.answer.lower()
+    audit = ctx.session_store.get("s1", "last_action_audit")
+    assert audit["outcome"] == "noop"

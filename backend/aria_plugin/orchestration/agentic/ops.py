@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 
 from aria_plugin.models.actions import PendingAction
+from aria_plugin.models.dag_models import TaskInstanceState
 from aria_plugin.models.requests import ChatRequest, PageContext
 from aria_plugin.models.responses import (
     BaseAssistantResponse, ConfidenceLevel, FactAnswerResponse,
@@ -242,9 +243,23 @@ class AgenticOps:
             return self.fact(f"The action '{pending.action_type}' isn't supported yet.")
         executor = getattr(ctx.action_service, spec.executor)
 
+        # S1: Re-validate targets at execution time — only act on still-failed tasks.
+        live_targets = await self._filter_live_failed_targets(ctx.task_service, pending.targets)
+        if live_targets is not None and not live_targets:
+            ctx.session_store.set(session_id, "last_action_audit", {
+                "outcome": "noop",
+                "pending_action_id": pending.id,
+                "action_type": pending.action_type,
+            })
+            return self.fact(
+                "All proposed tasks are already resolved — nothing to do.",
+                summary="Action executed",
+            )
+        targets_to_run = live_targets if live_targets is not None else pending.targets
+
         triggered_targets: list[dict] = []
         failures: list[str] = []
-        for tgt in pending.targets:
+        for tgt in targets_to_run:
             dag_id = tgt.get("dag_id")
             run_id = tgt.get("run_id")
             task_ids = tgt.get("task_ids") or []
@@ -310,6 +325,47 @@ class AgenticOps:
         resp = self.fact(answer, summary="Action executed")
         resp.action_stream_session = stream_session
         return resp
+
+    async def _filter_live_failed_targets(
+        self, task_service, targets: list[dict]
+    ) -> list[dict] | None:
+        """S1: Return targets filtered to only tasks still in a failed state.
+
+        - Tasks confirmed succeeded/in-progress are dropped.
+        - Tasks not found in the live instances list are kept conservatively.
+        - Targets whose run is gone (get_task_instances raises) are skipped entirely.
+        Returns None on unexpected error (caller falls back to original targets)."""
+        _FAILED = {TaskInstanceState.FAILED, TaskInstanceState.UPSTREAM_FAILED}
+        try:
+            live: list[dict] = []
+            for tgt in targets:
+                dag_id = tgt.get("dag_id")
+                run_id = tgt.get("run_id")
+                task_ids = list(tgt.get("task_ids") or [])
+                if not dag_id or not run_id or not task_ids:
+                    continue
+                try:
+                    tis = await task_service.get_task_instances(dag_id, run_id)
+                except Exception:
+                    # Run gone — skip this target (noop, not an executor failure)
+                    log.debug("[agentic] S1: run %s/%s gone, skipping", dag_id, run_id)
+                    continue
+                by_id = {ti.task_id: ti for ti in tis}
+                still_needed: list[str] = []
+                for tid in task_ids:
+                    ti = by_id.get(tid)
+                    if ti is None:
+                        # Task not found in live instances — keep conservatively
+                        still_needed.append(tid)
+                    elif ti.state in _FAILED:
+                        still_needed.append(tid)
+                    # else: confirmed succeeded/in-progress → drop
+                if still_needed:
+                    live.append({"dag_id": dag_id, "run_id": run_id, "task_ids": still_needed})
+            return live
+        except Exception as exc:
+            log.warning("[agentic] S1 pre-execution re-validation error, proceeding with original targets: %s", exc)
+            return None
 
     def _spawn_poller(self, session_id: str, user_id: str, targets: list[dict]) -> str | None:
         hub = getattr(self.ctx, "action_progress_hub", None)

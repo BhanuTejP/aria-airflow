@@ -15,6 +15,7 @@ import pytest
 
 from aria_plugin.config import AssistantSettings
 from aria_plugin.models.actions import PendingAction
+from aria_plugin.models.dag_models import TaskInstanceState
 from aria_plugin.models.requests import ChatRequest, PageContext
 from aria_plugin.models.responses import FactAnswerResponse, PermissionDeniedResponse
 from aria_plugin.orchestration.action_progress import ActionProgressHub
@@ -238,6 +239,44 @@ def test_build_engine_selects_by_setting():
     ctx.settings = AssistantSettings(_env_file=None, ASSISTANT_AGENTIC_ENGINE="langgraph")
     engine = build_engine(ctx)
     assert isinstance(engine, LangGraphAgenticEngine)
+
+
+@pytest.mark.parametrize("engine_name", _ENGINES)
+async def test_s1_all_resolved_returns_noop_both_engines(engine_name):
+    """S1: All tasks succeed out-of-band before approval — executor not called on either engine."""
+    ctx = _ctx()
+    ctx.task_service.get_task_instances = AsyncMock(return_value=[
+        SimpleNamespace(task_id="a", state=TaskInstanceState.SUCCESS),
+        SimpleNamespace(task_id="b", state=TaskInstanceState.SUCCESS),
+    ])
+    engine = _engine(engine_name, ctx)
+    await _propose_clear(engine)
+
+    out = await engine.intercept(ChatRequest(message="yes", session_id="s1"), "u1", EDIT_PERM)
+    assert out is not None
+    final, executed_type = out
+    assert executed_type == "clear_downstream"
+    assert "already resolved" in final.answer.lower()
+    ctx.action_service.execute_clear_downstream.assert_not_awaited()
+
+
+@pytest.mark.parametrize("engine_name", _ENGINES)
+async def test_s1_partial_resolution_retries_still_failed_subset_both_engines(engine_name):
+    """S1: Task 'a' resolves out-of-band; 'b' is still failed — only 'b' is executed."""
+    ctx = _ctx()
+    ctx.task_service.get_task_instances = AsyncMock(return_value=[
+        SimpleNamespace(task_id="a", state=TaskInstanceState.SUCCESS),
+        SimpleNamespace(task_id="b", state=TaskInstanceState.FAILED),
+    ])
+    engine = _engine(engine_name, ctx)
+    await _propose_clear(engine)
+
+    out = await engine.intercept(ChatRequest(message="yes", session_id="s1"), "u1", EDIT_PERM)
+    assert out is not None
+    _, executed_type = out
+    assert executed_type == "clear_downstream"
+    ctx.action_service.execute_clear_downstream.assert_awaited_once_with("etl", "r1", ["b"])
+    await _drain(ctx)
 
 
 @pytest.mark.parametrize("engine_name", _ENGINES)

@@ -33,6 +33,15 @@ _REJECT_WORDS = frozenset({
     "no", "nope", "n", "cancel", "stop", "abort", "skip", "decline",
 })
 
+_CONFIRM_WORDS = _APPROVE_WORDS | _REJECT_WORDS
+
+# Politeness/glue words that are allowed alongside a confirmation without making the
+# message "substantive". E.g. "yes please" → approve; "ok thanks" → approve.
+_FILLER = frozenset({
+    "please", "just", "thanks", "thank", "you", "it", "them", "that",
+    "then", "right", "now",
+})
+
 _WORD_RE = re.compile(r"[a-z']+")
 
 
@@ -41,20 +50,33 @@ def classify_confirmation(message: str) -> Decision:
 
     Reject is checked before approve so mixed signals like "no, don't retry" resolve
     to reject (the safe direction — never execute on an ambiguous yes).
+
+    Multi-word phrases take priority (they are unambiguous by construction). For
+    single-token confirmations, the message must be *essentially only* a confirmation:
+    any substantive word (a DAG name, a question word, "instead", …) causes the message
+    to classify as unrelated so that normal routing can answer the real question.
     """
     text = (message or "").strip().lower()
     if not text:
         return "unrelated"
 
+    # 1. Multi-word phrases — unambiguous; reject checked first (safe direction).
     if any(p in text for p in _REJECT_PHRASES):
         return "reject"
     if any(p in text for p in _APPROVE_PHRASES):
         return "approve"
 
-    words = set(_WORD_RE.findall(text))
-    if words & _REJECT_WORDS:
+    # 2. Single-token path: only classify when nothing substantive accompanies the token.
+    tokens = _WORD_RE.findall(text)
+    substantive = [t for t in tokens if t not in _CONFIRM_WORDS and t not in _FILLER]
+    if substantive:
+        # A DAG name, "why", "fail", "instead", etc. is present — treat as a real query.
+        return "unrelated"
+
+    token_set = set(tokens)
+    if token_set & _REJECT_WORDS:
         return "reject"
-    if words & _APPROVE_WORDS:
+    if token_set & _APPROVE_WORDS:
         return "approve"
 
     return "unrelated"

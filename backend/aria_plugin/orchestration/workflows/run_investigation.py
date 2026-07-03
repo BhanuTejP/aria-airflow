@@ -96,6 +96,20 @@ class RunInvestigationWorkflow(BaseWorkflow):
 
                 failed_tasks = await self._task_svc.get_failed_tasks(did, rid)
 
+                # Some dag_runs are marked FAILED with no task instance in FAILED or
+                # UPSTREAM_FAILED state (e.g. manually marked failed via the UI/API, an
+                # on_failure_callback error, or a run-level timeout/SLA miss). Without an
+                # explicit note the LLM sees "0 tasks failed" and either drops the run or
+                # wrongly implies nothing went wrong.
+                run_level_failure_note: str | None = None
+                if not failed_tasks and dag_run.state == DagRunState.FAILED:
+                    run_level_failure_note = (
+                        f"DAG run '{rid}' in '{did}' is marked '{dag_run.state}' but no task "
+                        "instances are FAILED or UPSTREAM_FAILED — the failure likely originated "
+                        "at the run level (manually marked failed, an on_failure_callback/DAG-level "
+                        "error, or a run timeout/SLA miss) rather than from a specific task."
+                    )
+
                 log_snippets_this: list[LogSnippet] = []
                 for task in failed_tasks[:3]:
                     try:
@@ -131,13 +145,15 @@ class RunInvestigationWorkflow(BaseWorkflow):
                         source="task_instances",
                     ),
                 ])
+                if run_level_failure_note:
+                    all_evidence.append(EvidenceItem(fact=run_level_failure_note, source="dag_run"))
                 for s in log_snippets_this:
                     all_evidence.append(EvidenceItem(
                         fact=f"task_log:{did}/{s.task_id} (try {s.try_number})",
                         source="log",
                         detail=s.content,
                     ))
-                per_dag_contexts.append({
+                dag_context: dict = {
                     "dag_id": did,
                     "run_id": rid,
                     "dag_run_state": str(dag_run.state),
@@ -155,7 +171,10 @@ class RunInvestigationWorkflow(BaseWorkflow):
                         {"task_id": s.task_id, "content": s.content}
                         for s in log_snippets_this
                     ],
-                })
+                }
+                if run_level_failure_note:
+                    dag_context["run_level_failure_note"] = run_level_failure_note
+                per_dag_contexts.append(dag_context)
             except Exception as exc:
                 if len(investigation_targets) == 1:
                     return self._error_partial(exc, [])

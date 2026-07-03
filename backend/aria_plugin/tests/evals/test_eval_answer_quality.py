@@ -26,7 +26,7 @@ import os
 
 import pytest
 
-from ._harness import accuracy, load_dataset
+from aria_plugin.tests.evals._harness import accuracy, load_dataset
 
 _ENABLED = os.getenv("ARIA_EVAL_LLM") == "1"
 _JUDGE_MODEL = os.getenv("ARIA_EVAL_JUDGE_MODEL", "google/gemini-3.1-flash-lite")

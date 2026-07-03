@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from ._harness import accuracy, load_dataset
+from aria_plugin.tests.evals._harness import accuracy, load_dataset
 
 _CASES = load_dataset("intent_routing")
 

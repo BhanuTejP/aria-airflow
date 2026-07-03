@@ -11,7 +11,7 @@ import pytest
 
 from aria_plugin.orchestration.confirmation_detector import classify_confirmation
 
-from ._harness import accuracy, load_dataset
+from aria_plugin.tests.evals._harness import accuracy, load_dataset
 
 _CASES = load_dataset("confirmation_detection")
 _MIN_ACCURACY = 1.0

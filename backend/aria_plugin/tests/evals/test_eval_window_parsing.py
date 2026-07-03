@@ -11,7 +11,7 @@ import pytest
 
 from aria_plugin.orchestration.workflows.analytics import _parse_window_days
 
-from ._harness import accuracy, load_dataset
+from aria_plugin.tests.evals._harness import accuracy, load_dataset
 
 _CASES = load_dataset("window_parsing")
 _MIN_ACCURACY = 1.0

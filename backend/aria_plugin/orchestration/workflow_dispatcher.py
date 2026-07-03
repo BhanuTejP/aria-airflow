@@ -287,6 +287,7 @@ class WorkflowDispatcher:
                 dag_run_service=ctx.dag_run_service,
                 task_service=ctx.task_service,
                 log_service=ctx.log_service,
+                airflow_adapter=ctx.airflow_adapter,
                 **wf_args,
             )
             return await wf.execute(msg, pc, sid, hist, dag_run_pairs=dag_run_pairs)

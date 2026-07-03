@@ -10,7 +10,7 @@ from aria_plugin.models.dag_models import (
 
 _ADMIN_PERMISSIONS = [
     "can_read_dag", "can_read_dag_run", "can_read_log",
-    "can_edit_dag_run", "can_create_dag_run",
+    "can_edit_dag_run", "can_create_dag_run", "can_edit_dag_code",
 ]
 _VIEWER_PERMISSIONS = ["can_read_dag", "can_read_dag_run", "can_read_log"]
 
@@ -120,6 +120,11 @@ class MockAdapter(AirflowAdapter):
 
     async def clear_task_instances(
         self, dag_id: str, run_id: str, task_ids: list[str]
+    ) -> bool:
+        return True
+
+    async def apply_dag_fix(
+        self, dag_id: str, original_snippet: str, replacement_snippet: str
     ) -> bool:
         return True
 

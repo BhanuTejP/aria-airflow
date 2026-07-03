@@ -6,6 +6,11 @@ _ACTION_PERMISSION_MAP: dict[str, str] = {
     "trigger_dag": "can_create_dag_run",
     "view_logs": "can_read_log",
     "view_dag": "can_read_dag",
+    # Writing to a DAG's source file is a materially more dangerous capability than
+    # retrying/clearing task instances (a bad edit can break parsing for the whole file,
+    # not just one run) — deliberately gated behind its own permission rather than
+    # reusing can_edit_dag_run, so retry/clear access doesn't silently imply code-write access.
+    "apply_fix_and_retry": "can_edit_dag_code",
 }
 
 

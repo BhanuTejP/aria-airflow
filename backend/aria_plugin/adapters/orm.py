@@ -302,14 +302,115 @@ class AirflowOrmAdapter(AirflowAdapter):
             return ""
         return await _run(_sync)
 
+    async def apply_dag_fix(
+        self, dag_id: str, original_snippet: str, replacement_snippet: str
+    ) -> bool:
+        return await _run(self._apply_dag_fix_sync, dag_id, original_snippet, replacement_snippet)
+
+    def _apply_dag_fix_sync(
+        self, dag_id: str, original_snippet: str, replacement_snippet: str
+    ) -> bool:
+        """Replace an exact, unique substring of the DAG's source file on disk.
+
+        Only the direct-filesystem path is used (unlike get_dag_source's REST fallback) —
+        Airflow's REST API has no endpoint to write DAG source; files are meant to be
+        deployed via the DAG bundle/git mechanism, so this requires the aria process to
+        have filesystem access to dag.fileloc.
+
+        Safety, in order: (1) refuse if the snippet isn't found or isn't unique in the
+        file — never guess which occurrence to replace; (2) parse the resulting source
+        with ast before writing anything, so a bad suggested fix can't leave the file
+        syntactically broken; (3) write a timestamped .bak copy of the original next to
+        the file before overwriting, as a manual undo path.
+        """
+        import ast
+        import shutil
+        import time as _time
+        from airflow.utils.session import create_session
+
+        _, _, DagModel = _models()
+        with create_session() as s:
+            dag = s.query(DagModel).filter(DagModel.dag_id == dag_id).first()
+            fileloc = dag.fileloc if dag else None
+        if not fileloc:
+            raise RuntimeError(f"Could not resolve a source file for DAG '{dag_id}'.")
+
+        with open(fileloc, encoding="utf-8", errors="replace") as f:
+            source = f.read()
+
+        count = source.count(original_snippet)
+        if count == 0:
+            raise ValueError(
+                "Could not find the suggested fix's original snippet in the DAG file — "
+                "it may have changed since the investigation ran."
+            )
+        if count > 1:
+            raise ValueError(
+                f"The snippet to replace appears {count} times in '{fileloc}' — refusing to "
+                "guess which occurrence to fix."
+            )
+        new_source = source.replace(original_snippet, replacement_snippet, 1)
+
+        try:
+            ast.parse(new_source, filename=fileloc)
+        except SyntaxError as e:
+            raise ValueError(f"Suggested fix would break the file's syntax ({e}); not applying.") from e
+
+        backup_path = f"{fileloc}.aria-bak-{int(_time.time())}"
+        shutil.copy2(fileloc, backup_path)
+        with open(fileloc, "w", encoding="utf-8") as f:
+            f.write(new_source)
+        return True
+
     async def trigger_dag_run(self, dag_id, conf) -> DagRunInfo:
         raise NotImplementedError
 
-    async def retry_task(self, dag_id, run_id, task_id) -> bool:
-        raise NotImplementedError
+    async def retry_task(self, dag_id: str, run_id: str, task_id: str) -> bool:
+        # task_id isn't used for scoping — see _clear_dag_run_sync's docstring for why.
+        return await _run(self._clear_dag_run_sync, dag_id, run_id)
 
-    async def clear_task_instances(self, dag_id, run_id, task_ids) -> bool:
-        raise NotImplementedError
+    async def clear_task_instances(self, dag_id: str, run_id: str, task_ids: list[str]) -> bool:
+        return await _run(self._clear_dag_run_sync, dag_id, run_id)
+
+    def _clear_dag_run_sync(self, dag_id: str, run_id: str) -> bool:
+        """Clear failed task instances in a run via the Airflow REST API so the scheduler
+        re-queues them — this is how "retry" works in Airflow; there is no separate retry
+        endpoint. Direct ORM writes to task-instance state are avoided since Airflow 3
+        disallows direct DB mutation outside the scheduler process (see get_task_log's
+        Tier 3 fallback).
+
+        This intentionally targets the whole run (POST .../dagRuns/{run_id}/clear,
+        only_failed=true) rather than a single task instance. The seemingly-obvious
+        per-task route — PATCH .../taskInstances/{task_id} with new_state=null — is
+        listed as valid by the OpenAPI schema but verified live to reject it with a 422
+        ("'new_state' should not be empty"); only the run-level clear actually works.
+        As a side effect this can't be scoped to one task_id or to "only this task's
+        downstream" — it clears every currently-failed/upstream_failed task in the run.
+        """
+        import httpx as _httpx
+        from airflow.configuration import conf
+        from aria_plugin.config import get_settings
+
+        api_base = conf.get("webserver", "base_url", fallback="http://localhost:8080").rstrip("/")
+        token = get_settings().airflow_api_token.get_secret_value()
+        if not token:
+            raise AirflowAuthError(
+                "AIRFLOW_API_TOKEN is not set in your .env file. "
+                "Please add a valid Airflow API token and restart."
+            )
+        url = f"{api_base}/api/v2/dags/{dag_id}/dagRuns/{run_id}/clear"
+        body = {"dry_run": False, "only_failed": True}
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        r = _httpx.post(url, headers=headers, json=body, timeout=15, verify=False)
+        if r.status_code in (401, 403):
+            raise AirflowAuthError(
+                f"Airflow API returned HTTP {r.status_code} — your AIRFLOW_API_TOKEN is "
+                "invalid or expired. Please update the token in your .env file and restart."
+            )
+        if not r.is_success:
+            detail = r.text[:300].strip() if r.text else ""
+            raise RuntimeError(f"clear dag run {dag_id}/{run_id} failed: HTTP {r.status_code} {detail}")
+        return True
 
     async def get_user_permissions(self, user_token) -> list[str]:
         # Permission strings here must match rbac.py's _ACTION_PERMISSION_MAP
@@ -317,8 +418,11 @@ class AirflowOrmAdapter(AirflowAdapter):
         # made-up names (can_trigger_dag/can_pause_dag/can_clear_task) that never
         # appeared in that map, so no role — including admin — could ever pass
         # the RBAC check for retry_failed/clear_downstream/trigger_dag.
+        # can_edit_dag_code (writes to a DAG's source file) is deliberately admin-only —
+        # it's a materially more dangerous capability than can_edit_dag_run and isn't
+        # granted to "op" the way the data-plane permissions are.
         _ROLE_PERMISSIONS = {
-            "admin": ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log", "can_create_dag_run", "can_edit_dag_run"],
+            "admin": ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log", "can_create_dag_run", "can_edit_dag_run", "can_edit_dag_code"],
             "op":    ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log", "can_create_dag_run", "can_edit_dag_run"],
             "user":  ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log", "can_create_dag_run"],
             "viewer": ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log"],

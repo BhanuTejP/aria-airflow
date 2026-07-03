@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock
+
 import pytest
 from aria_plugin.orchestration.workflows.run_investigation import RunInvestigationWorkflow
 from aria_plugin.orchestration.output_validator import StructuredOutputValidator
@@ -22,6 +24,7 @@ async def test_run_investigation_returns_structured_response(
         dag_run_service=dag_run_svc,
         task_service=task_svc,
         log_service=log_svc,
+        airflow_adapter=mock_adapter,
         llm_service=mock_llm_service,
         prompt_assembler=PromptAssembler(settings=settings),
         output_validator=StructuredOutputValidator(llm_service=None),
@@ -81,6 +84,7 @@ async def test_run_investigation_multi_dag_from_history(
         dag_run_service=DagRunService(adapter=adapter),
         task_service=TaskService(adapter=adapter),
         log_service=LogService(adapter=adapter, secrets_redactor=secrets_redactor),
+        airflow_adapter=adapter,
         llm_service=mock_llm_service,
         prompt_assembler=__import__("aria_plugin.orchestration.prompt_assembler", fromlist=["PromptAssembler"]).PromptAssembler(settings=settings),
         output_validator=__import__("aria_plugin.orchestration.output_validator", fromlist=["StructuredOutputValidator"]).StructuredOutputValidator(llm_service=None),
@@ -119,6 +123,7 @@ async def test_run_investigation_partial_response_when_no_dag_id(
         dag_run_service=DagRunService(adapter=mock_adapter),
         task_service=TaskService(adapter=mock_adapter),
         log_service=LogService(adapter=mock_adapter, secrets_redactor=secrets_redactor),
+        airflow_adapter=mock_adapter,
         llm_service=mock_llm_service,
         prompt_assembler=PromptAssembler(settings=settings),
         output_validator=StructuredOutputValidator(llm_service=None),
@@ -128,3 +133,106 @@ async def test_run_investigation_partial_response_when_no_dag_id(
     result = await workflow.execute("why did the dag fail", ctx, "sess", [])
     assert isinstance(result, PartialResponse)
     assert "dag_id" in result.answer.lower() or "context" in result.answer.lower()
+
+
+async def test_run_investigation_proposes_apply_fix_when_snippet_matches_uniquely(
+    mock_adapter, settings, secrets_redactor
+):
+    """code_error + a verbatim, unique original/fix snippet pair → offer apply_fix_and_retry
+    instead of the bare "go fix it yourself" note."""
+    from aria_plugin.services.dag_run_service import DagRunService
+    from aria_plugin.services.task_service import TaskService
+    from aria_plugin.services.log_service import LogService
+
+    mock_adapter.get_dag_source = AsyncMock(
+        return_value="@task\ndef fail_task():\n    raise RuntimeError('boom')\n"
+    )
+    llm = AsyncMock()
+    llm.call_reasoning = AsyncMock(return_value={
+        "summary": "fail_task raised a RuntimeError.",
+        "answer": "DAG failed because fail_task raised an error.",
+        "confidence": "high",
+        "likely_root_cause": "Hardcoded RuntimeError in fail_task.",
+        "probable_failure_category": "code_error",
+        "suggested_fix_code": "@task\ndef fail_task():\n    return 'ok'\n",
+        "original_code_snippet": "@task\ndef fail_task():\n    raise RuntimeError('boom')\n",
+        "resolution_steps": ["Remove the RuntimeError."],
+        "evidence": [],
+        "follow_up_questions": [],
+        "recommendations": [],
+    })
+
+    workflow = RunInvestigationWorkflow(
+        dag_run_service=DagRunService(adapter=mock_adapter),
+        task_service=TaskService(adapter=mock_adapter),
+        log_service=LogService(adapter=mock_adapter, secrets_redactor=secrets_redactor),
+        airflow_adapter=mock_adapter,
+        llm_service=llm,
+        prompt_assembler=PromptAssembler(settings=settings),
+        output_validator=StructuredOutputValidator(llm_service=None),
+        confidence_scorer=ConfidenceScorer(),
+    )
+    ctx = PageContext(
+        page_type="dag_run",
+        dag_id="etl_daily",
+        dag_run_id="scheduled__2026-05-07T00:00:00+00:00",
+    )
+    result = await workflow.execute("Why did this dag fail?", ctx, "test-session", [])
+
+    assert isinstance(result, RunInvestigationResponse)
+    assert len(result.safe_actions) == 1
+    assert result.safe_actions[0].action_type == "apply_fix_and_retry"
+    assert len(result.action_targets) == 1
+    assert result.action_targets[0]["original_snippet"] == "@task\ndef fail_task():\n    raise RuntimeError('boom')\n"
+    assert result.action_targets[0]["replacement_snippet"] == "@task\ndef fail_task():\n    return 'ok'\n"
+    assert "```python" in result.answer
+    assert "No automatic retry proposed" not in result.answer
+
+
+async def test_run_investigation_falls_back_to_note_when_snippet_not_unique(
+    mock_adapter, settings, secrets_redactor
+):
+    """If the LLM's snippet doesn't match the fetched source exactly once, don't offer a
+    write action that's guaranteed to fail — fall back to the informational note instead."""
+    from aria_plugin.services.dag_run_service import DagRunService
+    from aria_plugin.services.task_service import TaskService
+    from aria_plugin.services.log_service import LogService
+
+    mock_adapter.get_dag_source = AsyncMock(return_value="@task\ndef fail_task():\n    pass\n")
+    llm = AsyncMock()
+    llm.call_reasoning = AsyncMock(return_value={
+        "summary": "fail_task raised a RuntimeError.",
+        "answer": "DAG failed because fail_task raised an error.",
+        "confidence": "high",
+        "likely_root_cause": "Hardcoded RuntimeError in fail_task.",
+        "probable_failure_category": "code_error",
+        "suggested_fix_code": "@task\ndef fail_task():\n    return 'ok'\n",
+        # Doesn't appear in the fetched source at all — should not be offered.
+        "original_code_snippet": "raise RuntimeError('this text is not in the source')",
+        "resolution_steps": ["Remove the RuntimeError."],
+        "evidence": [],
+        "follow_up_questions": [],
+        "recommendations": [],
+    })
+
+    workflow = RunInvestigationWorkflow(
+        dag_run_service=DagRunService(adapter=mock_adapter),
+        task_service=TaskService(adapter=mock_adapter),
+        log_service=LogService(adapter=mock_adapter, secrets_redactor=secrets_redactor),
+        airflow_adapter=mock_adapter,
+        llm_service=llm,
+        prompt_assembler=PromptAssembler(settings=settings),
+        output_validator=StructuredOutputValidator(llm_service=None),
+        confidence_scorer=ConfidenceScorer(),
+    )
+    ctx = PageContext(
+        page_type="dag_run",
+        dag_id="etl_daily",
+        dag_run_id="scheduled__2026-05-07T00:00:00+00:00",
+    )
+    result = await workflow.execute("Why did this dag fail?", ctx, "test-session", [])
+
+    assert isinstance(result, RunInvestigationResponse)
+    assert result.safe_actions == []
+    assert result.action_targets == []
+    assert "No automatic retry proposed" in result.answer

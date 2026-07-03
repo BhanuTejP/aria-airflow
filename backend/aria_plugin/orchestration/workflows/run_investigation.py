@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from aria_plugin.adapters.base import AirflowAdapter
 from aria_plugin.models.dag_models import DagRunState
 from aria_plugin.models.requests import PageContext
 from aria_plugin.models.responses import (
@@ -23,6 +24,7 @@ class RunInvestigationWorkflow(BaseWorkflow):
         dag_run_service: DagRunService,
         task_service: TaskService,
         log_service: LogService,
+        airflow_adapter: AirflowAdapter,
         llm_service,
         prompt_assembler: PromptAssembler,
         output_validator: StructuredOutputValidator,
@@ -33,6 +35,7 @@ class RunInvestigationWorkflow(BaseWorkflow):
         self._dag_run_svc = dag_run_service
         self._task_svc = task_service
         self._log_svc = log_service
+        self._adapter = airflow_adapter
 
     async def execute(
         self,
@@ -187,6 +190,20 @@ class RunInvestigationWorkflow(BaseWorkflow):
         # Multi-DAG: nested under dag_investigations so the LLM sees all DAGs.
         if len(per_dag_contexts) == 1:
             context_data = per_dag_contexts[0]
+            # Fetch the DAG's actual source so a code_error/configuration_error diagnosis
+            # can propose a concrete corrected snippet instead of only prose ("remove the
+            # exception"). Only for single-DAG investigations — skipped for multi-DAG to
+            # avoid ballooning context across up to 5 DAGs.
+            if context_data["failed_tasks"]:
+                try:
+                    source = await self._adapter.get_dag_source(context_data["dag_id"])
+                    if source:
+                        context_data["dag_source_code"] = source[:8_000]
+                        all_evidence.append(EvidenceItem(
+                            fact=f"DAG source loaded ({len(source)} chars)", source="dag_source",
+                        ))
+                except Exception:
+                    pass
         else:
             context_data = {
                 "dag_investigations": per_dag_contexts,
@@ -213,9 +230,23 @@ class RunInvestigationWorkflow(BaseWorkflow):
             for r in parsed.get("recommendations", [])
         ]
 
+        # Retrying is only useful for transient failures. A code_error or
+        # configuration_error is deterministic — the same bug reproduces every retry
+        # until someone edits the DAG, so proposing "retry?" in a loop is actively
+        # misleading. Don't offer it for those categories.
+        category = parsed.get("probable_failure_category", "unknown")
+        answer = parsed.get("answer", "")
+        # Assembled here, not by the LLM: asking the model to embed a fenced code block
+        # inside a JSON string value is exactly the kind of nested-escaping task small/fast
+        # models get wrong (unescaped quotes/newlines break the whole JSON response, which
+        # then falls back to dumping raw text as the answer). suggested_fix_code is a plain,
+        # fence-free string field instead — we format the fence ourselves.
+        fix_code = parsed.get("suggested_fix_code", "")
+        if isinstance(fix_code, str) and fix_code.strip():
+            answer += f"\n\n**Suggested fix:**\n```python\n{fix_code.strip()}\n```"
         safe_actions: list[SafeActionSpec] = []
         action_targets: list[dict] = []
-        if all_failed_summaries:
+        if all_failed_summaries and category not in ("code_error", "configuration_error"):
             n_runs = len(per_dag_contexts)
             safe_actions.append(SafeActionSpec(
                 action_type="retry_failed",
@@ -233,11 +264,50 @@ class RunInvestigationWorkflow(BaseWorkflow):
                         "run_id": ctx["run_id"],
                         "task_ids": task_ids,
                     })
+        elif all_failed_summaries:
+            # A concrete, verifiable fix beats a bare "go fix it" note: if the LLM gave us
+            # both an original snippet and its replacement, and that snippet is an exact,
+            # unique substring of the source we actually fetched, offer to apply it —
+            # gated behind its own can_edit_dag_code permission (see rbac.py), separate
+            # from can_edit_dag_run, since writing to a DAG file is materially riskier
+            # than retrying/clearing task instances. Re-verified at execution time too
+            # (apply_dag_fix refuses if the snippet no longer matches uniquely).
+            original_snippet = parsed.get("original_code_snippet", "")
+            source = context_data.get("dag_source_code", "") if len(per_dag_contexts) == 1 else ""
+            can_offer_fix = (
+                isinstance(original_snippet, str) and original_snippet.strip()
+                and isinstance(fix_code, str) and fix_code.strip()
+                and source and source.count(original_snippet) == 1
+            )
+            if can_offer_fix:
+                primary_ctx = per_dag_contexts[0]
+                task_ids = [t["task_id"] for t in primary_ctx["failed_tasks"]]
+                if task_ids:
+                    safe_actions.append(SafeActionSpec(
+                        action_type="apply_fix_and_retry",
+                        label="Apply fix & retry",
+                        description="Write the suggested fix to the DAG's source file, then retry the failed task(s).",
+                        requires_confirmation=True,
+                    ))
+                    action_targets.append({
+                        "dag_id": primary_ctx["dag_id"],
+                        "run_id": primary_ctx["run_id"],
+                        "task_ids": task_ids,
+                        "original_snippet": original_snippet,
+                        "replacement_snippet": fix_code,
+                    })
+            if not safe_actions:
+                answer += (
+                    "\n\n_No automatic retry proposed — this looks like a deterministic "
+                    f"{category.replace('_', ' ')}, not a transient failure. Retrying would fail "
+                    "identically until the underlying code/config is fixed. Once you've applied the "
+                    'fix, ask me to "retry the failed tasks" and I\'ll run it._'
+                )
 
         primary = per_dag_contexts[0]
         return RunInvestigationResponse(
             summary=parsed.get("summary", f"Investigation of {len(per_dag_contexts)} DAG run(s)"),
-            answer=parsed.get("answer", ""),
+            answer=answer,
             confidence=confidence,
             evidence=all_evidence + [
                 EvidenceItem(fact=e.get("fact", ""), source=e.get("source", "log"))

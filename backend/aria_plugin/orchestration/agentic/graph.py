@@ -234,7 +234,13 @@ class LangGraphAgenticEngine(AgenticEngine):
             response.answer = f"{response.answer}\n\n{self.ops.actions_disabled_note()}"
             return False
 
+        # run_investigation can propose a different action (e.g. apply_fix_and_retry) via
+        # response.safe_actions — default to retry_failed for response types (nl_query
+        # escalation, etc.) that don't set it.
         action_type = "retry_failed"
+        safe_actions = getattr(response, "safe_actions", None)
+        if safe_actions:
+            action_type = safe_actions[0].action_type
         note = self.ops.propose_permission_note(action_type, user_permissions)
         if note is not None:
             response.answer = f"{response.answer}\n\n{note}"

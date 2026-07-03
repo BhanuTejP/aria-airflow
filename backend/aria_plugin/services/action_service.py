@@ -49,3 +49,20 @@ class ActionService:
         if not self._settings.enable_actions:
             raise PermissionError("Actions are disabled in this environment.")
         return await self._adapter.clear_task_instances(dag_id, run_id, task_ids)
+
+    async def execute_apply_fix_and_retry(
+        self,
+        dag_id: str,
+        run_id: str,
+        task_ids: list[str],
+        original_snippet: str = "",
+        replacement_snippet: str = "",
+    ) -> bool:
+        if not self._settings.enable_actions:
+            raise PermissionError("Actions are disabled in this environment.")
+        if not original_snippet or not replacement_snippet:
+            raise ValueError("No fix snippet available to apply.")
+        await self._adapter.apply_dag_fix(dag_id, original_snippet, replacement_snippet)
+        for task_id in task_ids:
+            await self._adapter.retry_task(dag_id, run_id, task_id)
+        return True

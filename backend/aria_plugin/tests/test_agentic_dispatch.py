@@ -173,6 +173,40 @@ async def test_execute_pending_calls_action_service_with_exact_targets():
     await _drain(ctx)
 
 
+async def test_execute_pending_apply_fix_and_retry_passes_snippet_kwargs():
+    """apply_fix_and_retry's extra target fields (original/replacement snippet) must reach
+    the executor as kwargs, and the RBAC check must use its own can_edit_dag_code permission
+    rather than can_edit_dag_run."""
+    ctx = _make_ctx()
+    ctx.action_service.execute_apply_fix_and_retry = AsyncMock(return_value=True)
+    disp = _dispatcher(ctx)
+    pending = PendingAction(
+        action_type="apply_fix_and_retry",
+        targets=[{
+            "dag_id": "etl", "run_id": "r1", "task_ids": ["a"],
+            "original_snippet": "raise RuntimeError('boom')",
+            "replacement_snippet": "return 'ok'",
+        }],
+        requires_permission="can_edit_dag_code",
+    )
+
+    # can_edit_dag_run alone (retry/clear's permission) must NOT be enough.
+    denied = await disp._execute_pending(pending, "s0", "u0", ["can_edit_dag_run"])
+    assert isinstance(denied, PermissionDeniedResponse)
+    ctx.action_service.execute_apply_fix_and_retry.assert_not_awaited()
+
+    resp = await disp._execute_pending(pending, "s1", "u1", ["can_edit_dag_code"])
+
+    ctx.action_service.execute_apply_fix_and_retry.assert_awaited_once_with(
+        "etl", "r1", ["a"],
+        original_snippet="raise RuntimeError('boom')",
+        replacement_snippet="return 'ok'",
+    )
+    assert isinstance(resp, FactAnswerResponse)
+    assert "✅" in resp.answer
+    await _drain(ctx)
+
+
 async def test_execute_pending_denied_without_permission():
     ctx = _make_ctx()
     disp = _dispatcher(ctx)

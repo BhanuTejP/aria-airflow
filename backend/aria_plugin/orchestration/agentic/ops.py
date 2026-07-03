@@ -272,7 +272,14 @@ class AgenticOps:
             if not dag_id or not run_id or not task_ids:
                 continue
             try:
-                await executor(dag_id, run_id, task_ids)
+                # Extra per-target fields beyond the base (dag_id, run_id, task_ids) signature
+                # — currently only apply_fix_and_retry's original_snippet/replacement_snippet —
+                # get forwarded as kwargs so ActionService executors can stay a plain registry
+                # of (dag_id, run_id, task_ids, **extra) callables.
+                extra_kwargs = {
+                    k: v for k, v in tgt.items() if k not in ("dag_id", "run_id", "task_ids")
+                }
+                await executor(dag_id, run_id, task_ids, **extra_kwargs)
                 triggered_targets.append({"dag_id": dag_id, "run_id": run_id, "task_ids": list(task_ids)})
             except Exception as exc:
                 log.error("[agentic] %s failed for %s/%s: %s", spec.action_type, dag_id, run_id, exc)
@@ -294,8 +301,19 @@ class AgenticOps:
                 f"Could not {spec.short_label}: {'; '.join(failures)}."
             )
         elif failures:
-            outcome = "failed"
-            answer = f"Couldn't trigger the {spec.short_label}: {'; '.join(failures)}."
+            # Nothing was actually triggered — don't invite a "did it work?" follow-up or
+            # spawn a poller (there's nothing to poll), and don't overwrite
+            # last_executed_action with an empty target list, which previously made the
+            # next "did it work?" return a contentless "Outcome: " with nothing after it.
+            ctx.session_store.set(session_id, "last_action_audit", {
+                "outcome": "failed",
+                "pending_action_id": pending.id,
+                "action_type": pending.action_type,
+            })
+            return self.fact(
+                f"Couldn't trigger the {spec.short_label}: {'; '.join(failures)}.",
+                summary="Action failed",
+            )
         else:
             ctx.session_store.set(session_id, "last_action_audit", {
                 "outcome": "noop",
@@ -368,7 +386,9 @@ class AgenticOps:
                         still_needed.append(tid)
                     # else: confirmed succeeded/in-progress → drop
                 if still_needed:
-                    live.append({"dag_id": dag_id, "run_id": run_id, "task_ids": still_needed})
+                    # Preserve any extra fields (e.g. apply_fix_and_retry's snippet data) —
+                    # only task_ids is actually recomputed here.
+                    live.append({**tgt, "dag_id": dag_id, "run_id": run_id, "task_ids": still_needed})
             return live
         except Exception as exc:
             log.warning("[agentic] S1 pre-execution re-validation error, proceeding with original targets: %s", exc)

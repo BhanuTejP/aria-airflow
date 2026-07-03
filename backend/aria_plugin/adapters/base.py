@@ -52,3 +52,11 @@ class AirflowAdapter(ABC):
 
     async def get_dag_source(self, dag_id: str) -> str:
         return ""
+
+    async def apply_dag_fix(
+        self, dag_id: str, original_snippet: str, replacement_snippet: str
+    ) -> bool:
+        """Replace an exact, unique substring of the DAG's source file and write it back.
+        Not supported by every adapter — default raises so callers get a clear error
+        instead of a silent no-op."""
+        raise NotImplementedError(f"DAG source editing is not supported by this adapter for '{dag_id}'.")

@@ -312,10 +312,15 @@ class AirflowOrmAdapter(AirflowAdapter):
         raise NotImplementedError
 
     async def get_user_permissions(self, user_token) -> list[str]:
+        # Permission strings here must match rbac.py's _ACTION_PERMISSION_MAP
+        # (can_edit_dag_run, can_create_dag_run, ...) — this previously used
+        # made-up names (can_trigger_dag/can_pause_dag/can_clear_task) that never
+        # appeared in that map, so no role — including admin — could ever pass
+        # the RBAC check for retry_failed/clear_downstream/trigger_dag.
         _ROLE_PERMISSIONS = {
-            "admin": ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log", "can_trigger_dag", "can_pause_dag", "can_clear_task"],
-            "op":    ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log", "can_trigger_dag", "can_pause_dag", "can_clear_task"],
-            "user":  ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log", "can_trigger_dag"],
+            "admin": ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log", "can_create_dag_run", "can_edit_dag_run"],
+            "op":    ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log", "can_create_dag_run", "can_edit_dag_run"],
+            "user":  ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log", "can_create_dag_run"],
             "viewer": ["can_read_dag", "can_read_dag_run", "can_read_task_instance", "can_read_log"],
         }
         try:

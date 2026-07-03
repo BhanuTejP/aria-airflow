@@ -309,8 +309,30 @@ def extract_sql(llm_response: str) -> str | None:
     """Return the first SELECT statement found in the response, or None."""
     cleaned = re.sub(r"```(?:sql)?", "", llm_response, flags=re.IGNORECASE).replace("```", "").strip()
     # Search for SELECT anywhere — LLMs sometimes prefix with a short explanation.
-    m = re.search(r"(SELECT\b.+?)(?:;|$)", cleaned, re.IGNORECASE | re.DOTALL)
-    return m.group(1).strip() if m else None
+    m = re.search(r"SELECT\b", cleaned, re.IGNORECASE)
+    if not m:
+        return None
+    sql = cleaned[m.start():]
+
+    # Find the first statement-terminating ';' that is NOT inside a quoted
+    # string literal. A naive split on the first ';' anywhere corrupts the
+    # query if the model embeds a semicolon inside a string value (e.g. an
+    # explanatory note column), truncating mid-literal and producing invalid SQL.
+    end = len(sql)
+    in_string = False
+    i = 0
+    while i < len(sql):
+        ch = sql[i]
+        if ch == "'":
+            if in_string and sql[i:i + 2] == "''":
+                i += 2
+                continue
+            in_string = not in_string
+        elif ch == ";" and not in_string:
+            end = i
+            break
+        i += 1
+    return sql[:end].strip()
 
 
 _MAX_SQL_ROWS = 500

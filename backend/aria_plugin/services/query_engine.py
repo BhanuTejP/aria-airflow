@@ -123,7 +123,11 @@ def _build_schema() -> str:
         log.info("[query_engine] schema introspected: %d tables", len(_TABLES))
         return schema
     except Exception as exc:
-        log.error("[query_engine] schema introspection failed, using fallback: %s", exc)
+        # Expected, not a bug: this module gets imported in execution contexts that block
+        # direct DB access (e.g. Airflow 3 task-runner subprocesses), where introspection
+        # can never succeed. Logging at ERROR here pollutes every task's logs with a
+        # false alarm — WARNING with the static fallback is the correct, permanent outcome.
+        log.warning("[query_engine] schema introspection unavailable in this process, using fallback: %s", exc)
         return _FALLBACK_SCHEMA
 
 

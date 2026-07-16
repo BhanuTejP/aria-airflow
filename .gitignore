@@ -43,3 +43,8 @@ htmlcov/
 
 # Frontend build output — rebuilt dynamically, not committed
 backend/aria_plugin/static/
+
+# docs/ is real, committed content in this repo — override any global
+# gitignore that excludes docs/ folders generically.
+!docs/
+!docs/**

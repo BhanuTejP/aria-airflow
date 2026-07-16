@@ -3,9 +3,9 @@
 # ARIA
 ### Airflow Runtime Intelligence Assistant
 
-**The AI Copilot for Apache Airflow**
+**The human-in-the-loop AI agent for Apache Airflow**
 
-Ask questions about your pipelines in plain English. Get instant answers from your live Airflow data.
+Ask questions about your pipelines in plain English. Get instant answers from your live Airflow data — and let ARIA fix what's broken, with your explicit approval on every action.
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Airflow 3.x](https://img.shields.io/badge/airflow-3.x-017CEE.svg)](https://airflow.apache.org/)
@@ -30,15 +30,37 @@ Ask it anything about your pipelines:
 
 ARIA queries your live Airflow database, fetches task logs, and uses an LLM to give you answers in plain English.
 
+It doesn't stop at answers. ARIA is an **agentic operator**: it diagnoses a failure, proposes a remediation, executes it after you approve, and then verifies the outcome —
+
+```
+You:   what are the failed dags today?
+ARIA:  <lists failed DAGs + diagnosis>
+       I can retry the failed task(s) — 3 task(s) across 2 run(s).
+       Want me to proceed? (yes / no)
+You:   yes
+ARIA:  Retrying… ✅ Triggered retry on asset_produces_1, example_failed_dag.
+       I'll confirm the outcome — ask "did it work?" in a moment.
+You:   did it work?
+ARIA:  asset_produces_1 → success, example_failed_dag → running.
+```
+
+The hard rule: **ARIA never mutates Airflow state without an explicit approval turn.**
+
+![ARIA agentic demo — diagnose, approve, fix, verify](docs/assets/aria-agentic-demo.gif)
+
+*Recorded from a live run of the real backend — diagnosis, approval state machine, code fix, retry, and outcome polling are all the actual code paths. See [docs/demo.md](docs/demo.md) to reproduce it.*
+
 ---
 
 ## Features
 
 - **Natural language queries** — translate plain English into SQL against your live Airflow DB (7 tables covered)
 - **Log analysis** — fetch and classify task logs automatically, extract root cause and suggested fix
-- **Run investigation** — correlate DB run data + task logs into a single diagnosis
+- **Run investigation** — correlate DB run data + task logs into a single diagnosis, with a remediation proposal attached
 - **Analytics** — failure rates, SLA trends, slow tasks — in plain English
-- **Safe actions** — trigger, retry, or clear DAG runs with human-in-the-loop confirmation
+- **Agentic actions (human-in-the-loop)** — propose → approve → execute → verify. Retry failed tasks, clear-and-rerun downstream, or **apply a suggested code fix to the DAG file and retry** — each behind an explicit approval turn, RBAC, and a full audit trail
+- **Outcome tracking** — a background poller streams live progress into the chat (SSE); ask "did it work?" anytime
+- **Swappable agent engine** — a dependency-free builtin state machine by default, or LangGraph (`interrupt()`-based) via an optional extra — same behavior, parity-tested
 - **Any LLM** — works with OpenRouter (free tier available), Ollama (local), Groq, Together AI, or any OpenAI-compatible endpoint
 - **Display settings** — per-user toggles (confidence badge, evidence, recommendations, follow-up questions, citations, debug info) persisted in the browser; no restart needed
 
@@ -50,20 +72,39 @@ ARIA queries your live Airflow database, fetches task logs, and uses an LLM to g
 flowchart LR
     User["Data Engineer"] --> Chat["React Chat UI\n(Airflow Plugin)"]
     Chat --> API["FastAPI\n/v1/chat"]
-    API --> Router["Intent Router\n7 intents"]
+    API --> Agentic["Agentic Interceptor\napproval state machine"]
+    Agentic --> Router["Intent Router\nrules + heuristics + LLM\n10 intents"]
     Router --> NL["nl_query"]
     Router --> Log["log_analysis"]
     Router --> Inv["run_investigation"]
-    Router --> Ana["analytics"]
+    Router --> Ana["cross_run_analytics"]
     Router --> Act["safe_action"]
     Router --> Rec["recommendation"]
     Router --> QA["knowledge_qa"]
+    Agentic --> Poll["Action Poller\nSSE progress"]
     NL & Log & Inv & Ana & Act & Rec & QA --> LLM["LLM Provider\nOpenRouter · Ollama\nGroq · Together AI"]
     NL & Inv & Ana & Act --> DB[("Airflow DB")]
     Log & Inv --> Logs["Task Logs"]
 ```
 
-See [docs/architecture.md](docs/architecture.md) for the full component breakdown.
+See [docs/architecture.md](docs/architecture.md) for the full component breakdown, including the agentic approval loop and its guardrails.
+
+---
+
+## Safety Model
+
+Agentic actions are powerful, so they are fenced in — every guardrail below is enforced in code and covered by tests:
+
+- **Explicit approval turn** — an action is never executed in the same turn it's proposed; ARIA asks, you answer
+- **Allow-listed actions only** — `retry_failed`, `clear_downstream`, `apply_fix_and_retry`; nothing else can be proposed or executed agentically
+- **RBAC at execution** — your approval is necessary but not sufficient; the permission check runs again when the action fires
+- **Proposals expire and are single-use** — a stale or duplicate "yes" can't fire an action, even from concurrent requests
+- **Targets re-validated at execution** — tasks that recovered between proposal and approval are skipped; if nothing is still failed, nothing runs
+- **Conservative confirmation detection** — "ok why did it fail?" is treated as a question, not an approval; the proposal stays pending until you answer it, reject it, or it expires
+- **GET endpoints never mutate** — prefetch/proxy replays can't execute or park anything
+- **DAG file edits are guarded** — `apply_fix_and_retry` keeps a timestamped `.bak` backup, syntax-checks the new file before writing, warns you in the proposal, and waits for Airflow to reparse before retrying
+- **Audited end-to-end** — proposal, approval, and outcome share one `pending_action_id` in the audit trail
+- **Off by default** — set `ASSISTANT_AGENTIC_ACTIONS_ENABLED=true` to opt in per deployment
 
 ---
 
@@ -187,6 +228,7 @@ ARIA works with any OpenAI-compatible API. Change two env vars to switch provide
 | `ASSISTANT_AGENTIC_ENGINE` | `builtin` | `builtin` (default) or `langgraph` (requires `[agentic]` extra) |
 | `ASSISTANT_AGENTIC_POLL_INTERVAL_SECONDS` | `5.0` | How often the background poller checks action outcome |
 | `ASSISTANT_AGENTIC_POLL_MAX_ATTEMPTS` | `12` | Maximum polling attempts before giving up |
+| `ASSISTANT_AGENTIC_LLM_DISAMBIGUATION_ENABLED` | `false` | LLM fallback to classify short ambiguous replies to a proposal (the default path is fully deterministic) |
 
 > **Single-worker requirement.** When `ASSISTANT_AGENTIC_ACTIONS_ENABLED=true` or
 > `ASSISTANT_AGENTIC_ENGINE=langgraph`, the server **must run with a single worker**
@@ -224,10 +266,10 @@ See `.env.example` for the full list with comments.
 
 | Phase | Status | Goal |
 |---|---|---|
-| **Phase 1** — AI Copilot | ✅ Complete | NL chat, 7-intent routing, log analysis, Redis sessions, Airflow plugin |
-| **Phase 2** — Intelligent Assistant | 🔄 Planned | LangGraph multi-step reasoning, DAG code analysis, LangSmith observability |
-| **Phase 3** — Autonomous DAG Engineer | 📋 Planned | NL-to-DAG generation, auto-fix suggestions, human-in-the-loop approval |
-| **Phase 4** — Self-Healing Platform | 📋 Planned | Predictive failure detection, autonomous remediation, multi-tenant enterprise |
+| **Phase 1** — AI Copilot | ✅ Complete | NL chat, hybrid intent routing, log analysis, Redis sessions, Airflow plugin |
+| **Phase 2** — Agentic Operator | ✅ Complete | Human-in-the-loop actions (retry / clear downstream / apply-fix-and-retry), approval state machine, outcome polling + SSE progress, optional LangGraph engine, end-to-end audit |
+| **Phase 3** — Scale & Depth | 🔄 Planned | Redis-backed progress hub + checkpointer (multi-worker), more action types (mark success), conversation summarization, token-usage display |
+| **Phase 4** — Autonomous DAG Engineer | 📋 Planned | NL-to-DAG generation, predictive failure detection, multi-tenant enterprise |
 
 ---
 

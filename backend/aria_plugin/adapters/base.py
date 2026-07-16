@@ -55,8 +55,15 @@ class AirflowAdapter(ABC):
 
     async def apply_dag_fix(
         self, dag_id: str, original_snippet: str, replacement_snippet: str
-    ) -> bool:
-        """Replace an exact, unique substring of the DAG's source file and write it back.
-        Not supported by every adapter — default raises so callers get a clear error
-        instead of a silent no-op."""
+    ) -> datetime:
+        """Replace an exact, unique substring of the DAG's source file and write it back,
+        returning the UTC write time. Not supported by every adapter — default raises so
+        callers get a clear error instead of a silent no-op."""
         raise NotImplementedError(f"DAG source editing is not supported by this adapter for '{dag_id}'.")
+
+    async def wait_for_dag_reparse(
+        self, dag_id: str, since: datetime, timeout_seconds: float = 15.0, poll_interval: float = 2.0
+    ) -> bool:
+        """Poll until Airflow has reparsed the DAG file since `since`. Default: assume
+        already current (adapters that can't check this shouldn't block on it)."""
+        return True

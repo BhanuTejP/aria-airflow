@@ -62,7 +62,11 @@ class ActionService:
             raise PermissionError("Actions are disabled in this environment.")
         if not original_snippet or not replacement_snippet:
             raise ValueError("No fix snippet available to apply.")
-        await self._adapter.apply_dag_fix(dag_id, original_snippet, replacement_snippet)
+        written_at = await self._adapter.apply_dag_fix(dag_id, original_snippet, replacement_snippet)
+        # Wait (bounded) for Airflow to notice the file changed before retrying, instead
+        # of firing immediately and risking a retry against the still-old code. Proceeds
+        # either way once the timeout elapses — a bounded wait beats an indefinite one.
+        await self._adapter.wait_for_dag_reparse(dag_id, written_at)
         for task_id in task_ids:
             await self._adapter.retry_task(dag_id, run_id, task_id)
         return True

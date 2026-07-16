@@ -125,6 +125,11 @@ class MockAdapter(AirflowAdapter):
 
     async def apply_dag_fix(
         self, dag_id: str, original_snippet: str, replacement_snippet: str
+    ) -> datetime:
+        return datetime.now(timezone.utc)
+
+    async def wait_for_dag_reparse(
+        self, dag_id: str, since: datetime, timeout_seconds: float = 15.0, poll_interval: float = 2.0
     ) -> bool:
         return True
 

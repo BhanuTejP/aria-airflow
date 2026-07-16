@@ -304,12 +304,15 @@ class AirflowOrmAdapter(AirflowAdapter):
 
     async def apply_dag_fix(
         self, dag_id: str, original_snippet: str, replacement_snippet: str
-    ) -> bool:
+    ) -> datetime:
+        """Returns the UTC timestamp of the write, for wait_for_dag_reparse to compare
+        against DagModel.last_parsed_time — Airflow needs to notice and reparse the file
+        before a retry will actually run the new code."""
         return await _run(self._apply_dag_fix_sync, dag_id, original_snippet, replacement_snippet)
 
     def _apply_dag_fix_sync(
         self, dag_id: str, original_snippet: str, replacement_snippet: str
-    ) -> bool:
+    ) -> datetime:
         """Replace an exact, unique substring of the DAG's source file on disk.
 
         Only the direct-filesystem path is used (unlike get_dag_source's REST fallback) —
@@ -360,7 +363,40 @@ class AirflowOrmAdapter(AirflowAdapter):
         shutil.copy2(fileloc, backup_path)
         with open(fileloc, "w", encoding="utf-8") as f:
             f.write(new_source)
-        return True
+        return datetime.now(timezone.utc)
+
+    async def wait_for_dag_reparse(
+        self, dag_id: str, since: datetime, timeout_seconds: float = 15.0, poll_interval: float = 2.0
+    ) -> bool:
+        """Poll DagModel.last_parsed_time until it's newer than `since` (the fix-write
+        time) or the timeout elapses. Returns whether reparse was confirmed — callers
+        should proceed with the retry either way (a bounded wait beats an indefinite
+        one), but can use the result to give an honest heads-up if it timed out."""
+        deadline = asyncio.get_event_loop().time() + timeout_seconds
+        while True:
+            if await _run(self._dag_reparsed_since_sync, dag_id, since):
+                return True
+            if asyncio.get_event_loop().time() >= deadline:
+                return False
+            await asyncio.sleep(poll_interval)
+
+    def _dag_reparsed_since_sync(self, dag_id: str, since: datetime) -> bool:
+        try:
+            from airflow.utils.session import create_session
+            _, _, DagModel = _models()
+            with create_session() as s:
+                dag = s.query(DagModel).filter(DagModel.dag_id == dag_id).first()
+                last_parsed = dag.last_parsed_time if dag else None
+                if last_parsed is None:
+                    return False
+                if last_parsed.tzinfo is None:
+                    last_parsed = last_parsed.replace(tzinfo=timezone.utc)
+                return last_parsed >= since
+        except Exception:
+            # Unknown state (e.g. field renamed/missing in a future Airflow version) —
+            # treat as "not confirmed" rather than raising, so the caller's bounded wait
+            # just times out and proceeds instead of the whole action failing.
+            return False
 
     async def trigger_dag_run(self, dag_id, conf) -> DagRunInfo:
         raise NotImplementedError
